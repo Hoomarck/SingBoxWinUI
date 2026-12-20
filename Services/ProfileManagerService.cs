@@ -375,7 +375,7 @@ public sealed class ProfileManagerService
         try
         {
             var store = new ProfileStore { Profiles = Profiles.ToList() };
-            File.WriteAllText(_storePath, JsonSerializer.Serialize(store, JsonDefaults.IndentedRelaxed), new UTF8Encoding(false));
+            AtomicFileHelper.WriteAllTextUtf8(_storePath, JsonSerializer.Serialize(store, JsonDefaults.IndentedRelaxed));
         }
         catch (Exception)
         {

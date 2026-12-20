@@ -32,7 +32,7 @@ public sealed partial class MainWindow : Window
     {
         InitializeComponent();
 
-        Title = "Sing-box Runner";
+        Title = "SingBoxWinUI";
 
         // 自定义标题栏 + Mica：让标题栏区域也透出云母材质
         ExtendsContentIntoTitleBar = true;
@@ -51,7 +51,7 @@ public sealed partial class MainWindow : Window
         ResizeToLogicalSize(1180, 820);
 
         _tray = new TrayIconService(
-            "SingBox WinUI",
+            "SingBoxWinUI",
             () => App.Main.IsRunning,
             ShowFromTray,
             () => App.Main.ToggleCoreCommand.Execute(null),
@@ -69,8 +69,6 @@ public sealed partial class MainWindow : Window
         _lightweight = new LightweightModeService(
             DispatcherQueue,
             message => App.Main.AppendLog(message),
-            // 轻量模式要连带修剪内核进程的工作集：Go 运行时自己不会主动还页
-            () => App.Main.KernelProcessId,
             // 压缩之后的日志只进缓冲队列：写 UI 集合会把刚换出的页重新摸热
             message => App.Main.EnqueueDeferredLog(message));
         _lightweight.Entered += OnLightweightEntered;
@@ -107,6 +105,21 @@ public sealed partial class MainWindow : Window
     /// <summary>供启动流程在 --autorun 静默隐藏后补一次托盘图标自愈。</summary>
     public void EnsureTrayIcon() => _tray.EnsureTrayIcon();
 
+    /// <summary>
+    /// 开机自启且开启静默启动：隐藏主窗口、补一次托盘图标注册；
+    /// 若开启了轻量模式，从隐藏这一刻开始倒计时（与手动关闭到托盘共用同一套流程）。
+    /// </summary>
+    public void HideToTrayOnStartup()
+    {
+        AppWindow.Hide();
+        _tray.EnsureTrayIcon();
+
+        if (App.AppSettings.Current.EnableLightweightMode)
+        {
+            _lightweight.Schedule(App.AppSettings.Current.LightweightDelayMinutes);
+        }
+    }
+
     private void OnNavigationRequested(object? sender, string tag)
     {
         foreach (var item in NavView.MenuItems.OfType<NavigationViewItem>())
@@ -135,7 +148,9 @@ public sealed partial class MainWindow : Window
 
     private void NavigateTo(Type pageType)
     {
-        // 页面被 Frame 缓存（NavigationCacheMode.Required），这里只是避免重复导航
+        _suspendedPageType = null;
+
+        // 页面被 Frame 缓存（NavigationCacheMode.Enabled），这里只是避免重复导航
         if (ContentFrame.CurrentSourcePageType != pageType)
         {
             ContentFrame.Navigate(pageType);
@@ -177,13 +192,16 @@ public sealed partial class MainWindow : Window
     /// <summary>Frame 默认缓存容量：释放后要恢复，否则之后每次导航都重建页面视觉树。</summary>
     private const int DefaultFrameCacheSize = 10;
 
+    /// <summary>进入轻量模式卸载页面前所在的页面类型，唤醒时还原到同一页。</summary>
+    private Type? _suspendedPageType;
+
     /// <summary>
-    /// 进入轻量模式：断遥测、清空连接集合、裁剪日志、丢掉页面缓存，
+    /// 进入轻量模式：断遥测、清空连接与节点集合、裁剪日志、彻底卸载页面视觉树与 Mica 合成表面，
     /// 剩下的（EcoQoS / GC / 工作集 / 3 分钟维持）由服务自己做。
     /// </summary>
     private void OnLightweightEntered(object? sender, EventArgs e)
     {
-        // 所有 UI 集合（Logs / Connections）只能在 UI 线程动。
+        // 所有 UI 集合（Logs / Connections / Proxies）与 Frame 只能在 UI 线程动。
         // Entered 目前就在 DispatcherQueue 上触发，这里兜一层防止将来换调用点踩坑。
         if (!DispatcherQueue.HasThreadAccess)
         {
@@ -191,10 +209,16 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        // 先停分配源，再让服务去压缩内存：顺序反了会把刚换出的页立刻拉回来
+        _suspendedPageType = ContentFrame.CurrentSourcePageType ?? _suspendedPageType ?? typeof(HomePage);
+
+        // 先停分配源并清空大集合，再卸载页面与背景材质，最后由服务做压缩 GC 与工作集修剪
         App.Main.EnterLightweightMode();
         App.Connections.EnterLightweightMode();
+        App.Proxies.EnterLightweightMode();
         ReleasePageCaches();
+
+        // 卸载 MicaBackdrop 释放 DirectComposition / D3D11 合成表面；唤醒时挂回
+        SystemBackdrop = null;
     }
 
     private void OnLightweightExited(object? sender, EventArgs e)
@@ -205,19 +229,43 @@ public sealed partial class MainWindow : Window
             return;
         }
 
+        // 先恢复 Mica 材质与页面视觉树，避免窗口显示瞬间出现纯色空白帧
+        if (SystemBackdrop is null)
+        {
+            SystemBackdrop = new Microsoft.UI.Xaml.Media.MicaBackdrop();
+        }
+
+        if (ContentFrame.Content is null)
+        {
+            var restorePage = _suspendedPageType ?? typeof(HomePage);
+            _suspendedPageType = null;
+            ContentFrame.Navigate(restorePage);
+        }
+        else
+        {
+            _suspendedPageType = null;
+        }
+
         // 先刷缓冲日志再恢复遥测，恢复后新日志按正常节奏落盘
         App.Main.ExitLightweightMode();
         App.Connections.ExitLightweightMode(ContentFrame.CurrentSourcePageType == typeof(ConnectionsPage));
+
+        // 唤醒后：若停在节点页或启用了后台自动测速，立即补拉节点列表，保证展示与自动测速无缝衔接
+        if (App.Main.IsRunning
+            && (ContentFrame.CurrentSourcePageType == typeof(ProxiesPage) || App.AppSettings.Current.AutoTestDelay))
+        {
+            _ = App.Proxies.EnsureLoadedAsync();
+        }
     }
 
     /// <summary>
-    /// 释放导航历史与已离开页面的视觉树缓存。
-    /// 说明：本项目所有页面都是 NavigationCacheMode.Required，Frame 会无视 CacheSize 常驻缓存，
-    /// 所以这一步的收益主要在 BackStack（NavigationEntry 及页面参数）与 Enabled 模式页面；
-    /// 真正的大头是连接表与日志集合，已在 EnterLightweightMode 里清掉。
+    /// 彻底卸载当前页与全部缓存页面的 XAML 视觉树（所有页面已设为 NavigationCacheMode.Enabled）。
+    /// 先清 ContentFrame.Content 再将 CacheSize 归零，随后恢复默认容量供日常切页复用。
     /// </summary>
     private void ReleasePageCaches()
     {
+        ContentFrame.Content = null;
+
         if (ContentFrame.BackStack.Count > 0)
         {
             ContentFrame.BackStack.Clear();
@@ -228,8 +276,6 @@ public sealed partial class MainWindow : Window
             ContentFrame.ForwardStack.Clear();
         }
 
-        // 临时压到 0 让 Frame 摘掉"已离开页面"的缓存，随后恢复默认值，
-        // 否则一直保持 0 会让之后每次切页都重建页面（反而更费内存与时间）。
         var previous = ContentFrame.CacheSize;
         ContentFrame.CacheSize = 0;
         ContentFrame.CacheSize = previous > 0 ? previous : DefaultFrameCacheSize;

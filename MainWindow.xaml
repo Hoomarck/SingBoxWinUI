@@ -35,7 +35,7 @@
                     VerticalAlignment="Center"
                     AutomationProperties.Name="{x:Bind Loc.HomeAppIcon, Mode=OneWay}" />
                 <TextBlock
-                    Text="Sing-box Runner"
+                    Text="SingBoxWinUI"
                     Style="{StaticResource CaptionTextBlockStyle}"
                     Foreground="{ThemeResource TextFillColorPrimaryBrush}"
                     VerticalAlignment="Center"

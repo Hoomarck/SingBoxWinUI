@@ -118,6 +118,10 @@ public partial class App : Application
         // 首次运行生成 Core\mixin_pre.json / mixin_post.json 骨架
         MixinService.EnsureFiles(coreDirectory);
 
+        // 只记关键生命周期到 Core\logs\runtime-YYYYMMDD.log；写入失败不会影响启动。
+        RuntimeEventLog.AppStarted();
+        RuntimeEventLog.InstallNetworkWatchers();
+
         ProfileManager = new ProfileManagerService(AppSettings, coreDirectory);
         ProfileManager.Load();
 
@@ -163,9 +167,9 @@ public partial class App : Application
 
         if (HasArgument("--autorun") && AppSettings.Current.SilentStartToTray)
         {
-            // 开机自启：静默驻留托盘；此时 explorer 可能刚起来，补一次图标注册
-            _window.AppWindow.Hide();
-            _window.EnsureTrayIcon();
+            // 开机自启：静默驻留托盘；此时 explorer 可能刚起来，补一次图标注册。
+            // 若开启轻量模式，隐藏即开始倒计时（与手动关闭到托盘走同一套流程）。
+            _window.HideToTrayOnStartup();
         }
 
         // 自动拉起内核：开机自启，或者上次退出时内核本来就是开着的
@@ -201,21 +205,65 @@ public partial class App : Application
         }
     }
 
-    /// <summary>启动后的 WebDAV 自动备份（失败只记日志）。</summary>
+    /// <summary>启动后的 WebDAV 安全自动备份（先检后推，失败只记日志）。</summary>
     public static async Task RunStartupBackupAsync()
     {
         try
         {
             await Task.Delay(TimeSpan.FromSeconds(8));
 
-            var data = Backup.CreateBackup();
-            var target = await Backup.WebDavBackupAsync(AppSettings.Current, data);
-            Main.AppendLog($"[备份] 启动自动备份完成：{target}（{data.Length / 1024} KB）");
+            var result = await Backup.TryAutoWebDavBackupAsync(AppSettings.Current);
+            switch (result.Status)
+            {
+                case AutoBackupStatus.Uploaded:
+                    Main.AppendLog($"[备份] 启动自动备份完成（rev {result.Revision}，{result.PayloadBytes / 1024} KB）");
+                    break;
+
+                case AutoBackupStatus.SkippedNoChanges:
+                    Main.AppendLog("[备份] 本地配置无变化，已跳过启动自动备份");
+                    break;
+
+                case AutoBackupStatus.SkippedRemoteNewer:
+                {
+                    var detail = FormatRemoteBackupMeta(result.RemoteSourceDevice, result.RemoteUpdatedAt, result.RemoteLastModified);
+                    var suffix = string.IsNullOrEmpty(detail) ? string.Empty : $"（{detail}）";
+                    Main.AppendLog($"[提示] 检测到云端存在其他设备的较新备份，已跳过自动上传，请前往「设置」恢复或手动同步{suffix}");
+                    break;
+                }
+
+                case AutoBackupStatus.Failed:
+                    Main.AppendLog($"[提示] 启动自动备份失败：{result.ErrorMessage}");
+                    break;
+            }
         }
         catch (Exception ex)
         {
             Main.AppendLog($"[提示] 启动自动备份失败：{ex.Message}");
         }
+    }
+
+    private static string FormatRemoteBackupMeta(
+        string? sourceDevice,
+        string? updatedAt,
+        DateTimeOffset? lastModified)
+    {
+        var parts = new List<string>(2);
+        if (!string.IsNullOrWhiteSpace(sourceDevice))
+        {
+            parts.Add($"来源：{sourceDevice}");
+        }
+
+        if (!string.IsNullOrWhiteSpace(updatedAt)
+            && DateTimeOffset.TryParse(updatedAt, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind, out var parsedUpdated))
+        {
+            parts.Add($"时间：{parsedUpdated.ToLocalTime():yyyy-MM-dd HH:mm:ss}");
+        }
+        else if (lastModified is { } lm)
+        {
+            parts.Add($"时间：{lm.ToLocalTime():yyyy-MM-dd HH:mm:ss}");
+        }
+
+        return string.Join("，", parts);
     }
 
     private static bool IsRunningAsAdmin()
@@ -301,7 +349,8 @@ public partial class App : Application
     {
         try
         {
-            await Task.Delay(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+            // 本方法由 UI 线程以 fire-and-forget 方式启动，必须回到 UI 线程再写 Main.AppendLog。
+            await Task.Delay(TimeSpan.FromSeconds(10));
 
             if (!AppSettings.Current.AutoCheckAppUpdate || Main.IsInLightweightMode)
             {
@@ -309,7 +358,7 @@ public partial class App : Application
             }
 
             int? mixedPort = Main.IsRunning && Main.MixedPort > 0 ? Main.MixedPort : null;
-            var release = await AppUpdateService.CheckAsync(mixedPort).ConfigureAwait(false);
+            var release = await AppUpdateService.CheckAsync(mixedPort);
 
             if (release.IsNewer)
             {
@@ -330,6 +379,11 @@ public partial class App : Application
         try
         {
             await Task.Delay(TimeSpan.FromSeconds(12));
+
+            if (!AppSettings.Current.AutoUpdateRuleSets || Main.IsInLightweightMode)
+            {
+                return;
+            }
 
             var current = AppSettings.Current;
             var hours = Math.Max(1, current.RuleSetUpdateIntervalHours);
@@ -400,6 +454,9 @@ public partial class App : Application
 
     /// <summary>运行期异常只提示一次，避免同一个 UI 事件反复抛异常时刷屏。</summary>
     private static bool _runtimeErrorReported;
+
+    /// <summary>crash.log 写锁：异常可能从 UI 线程、后台线程、线程池同时上报，串行化「查大小 → 超限删除 → 追加」。</summary>
+    private static readonly object CrashLogGate = new();
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern int MessageBoxW(IntPtr hWnd, string text, string caption, uint type);
@@ -485,7 +542,7 @@ public partial class App : Application
             + "\r\n\r\n日志：" + (path ?? "(无法写入 Core\\crash.log)")
             + "\r\n\r\n----------------------------------------\r\n"
             + "An unhandled exception occurred. It has been logged; the UI may be unstable.",
-            "Sing-box Runner — 运行异常 / Runtime Error");
+            "SingBoxWinUI — 运行异常 / Runtime Error");
     }
 
     private static void OnDomainUnhandledException(object sender, System.UnhandledExceptionEventArgs e)
@@ -515,12 +572,6 @@ public partial class App : Application
 
             var path = Path.Combine(directory, "crash.log");
 
-            var info = new FileInfo(path);
-            if (info.Exists && info.Length > CrashLogMaxBytes)
-            {
-                info.Delete();
-            }
-
             var builder = new StringBuilder();
             builder.Append("===== ")
                    .Append(DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm:ss.fff zzz", CultureInfo.InvariantCulture))
@@ -534,10 +585,22 @@ public partial class App : Application
             builder.AppendLine(exception?.ToString() ?? "(no exception object)");
             builder.AppendLine();
 
-            // 带 BOM：crash.log 是给用户和记事本看的，无 BOM 时
-            // PowerShell 5.1 的 Get-Content 会按 ANSI(GBK) 解码，中文堆栈直接乱码。
-            // AppendAllText 只在文件不存在时写 preamble，后续追加不会重复插 BOM。
-            File.AppendAllText(path, builder.ToString(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+            lock (CrashLogGate)
+            {
+                // 大小检查、超限删除、追加必须在同一把锁内完成：
+                // 否则两个线程同时看到旧文件很小，会同时追加甚至交错写出半条日志。
+                var info = new FileInfo(path);
+                if (info.Exists && info.Length > CrashLogMaxBytes)
+                {
+                    info.Delete();
+                }
+
+                // 带 BOM：crash.log 是给用户和记事本看的，无 BOM 时
+                // PowerShell 5.1 的 Get-Content 会按 ANSI(GBK) 解码，中文堆栈直接乱码。
+                // AppendAllText 只在文件不存在时写 preamble，后续追加不会重复插 BOM。
+                File.AppendAllText(path, builder.ToString(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+            }
+
             return path;
         }
         catch (Exception)
@@ -564,7 +627,7 @@ public partial class App : Application
             + "cannot run from a protected location such as C:\\Program Files.\r\n\r\n"
             + "Either move the whole folder to a writable location (e.g. D:\\Tools\\),\r\n"
             + "or right-click SingBoxWinUI.exe and choose \"Run as administrator\".",
-            "Sing-box Runner — 目录不可写 / Directory Not Writable");
+            "SingBoxWinUI — 目录不可写 / Directory Not Writable");
     }
 
     private static void ShowStartupFailureDialog(Exception exception, string? crashLogPath)
@@ -583,7 +646,7 @@ public partial class App : Application
             + "\r\n\r\n----------------------------------------\r\n"
             + "The application failed to start.\r\n\r\n"
             + "Details were written to the log file above.",
-            "Sing-box Runner — 启动失败 / Startup Failed");
+            "SingBoxWinUI — 启动失败 / Startup Failed");
     }
 
     private static void ShowMessageBox(string text, string caption) =>

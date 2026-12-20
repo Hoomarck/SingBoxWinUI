@@ -23,18 +23,27 @@ public sealed partial class ProfilesPage : Page
 
     public ProfilesPage()
     {
-        NavigationCacheMode = NavigationCacheMode.Required;
+        NavigationCacheMode = NavigationCacheMode.Enabled;
         InitializeComponent();
 
-        // ItemsSource 赋值会把 SelectedIndex 重置成 -1。
-        // 页面 Loaded 时 ComboBox 自己的 Items 可能还没建好，直接推会被再次压成 -1，
-        // 所以挪到布局跑完之后的低优先级队列里再补一次。
-        Loaded += (_, _) => ScheduleComboRefresh();
-
-        // 切语言时选项列表会整表重建，ComboBox 的选中项会在布局之后才被清掉，
-        // 所以除了 VM 里的即时校正，这里再排一次低优先级校正兜住。
-        LocalizationService.Instance.LanguageChanged += (_, _) => ScheduleComboRefresh();
+        // 在 Loaded/Unloaded 配对挂摘全局事件，确保轻量模式淘汰页面后可被 GC 回收
+        Loaded += OnPageLoaded;
+        Unloaded += OnPageUnloaded;
     }
+
+    private void OnPageLoaded(object sender, RoutedEventArgs e)
+    {
+        LocalizationService.Instance.LanguageChanged -= OnLanguageChanged;
+        LocalizationService.Instance.LanguageChanged += OnLanguageChanged;
+        ScheduleComboRefresh();
+    }
+
+    private void OnPageUnloaded(object sender, RoutedEventArgs e)
+    {
+        LocalizationService.Instance.LanguageChanged -= OnLanguageChanged;
+    }
+
+    private void OnLanguageChanged(object? sender, EventArgs e) => ScheduleComboRefresh();
 
     private async void OnImportLocalClick(object sender, RoutedEventArgs e)
     {

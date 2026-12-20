@@ -16,8 +16,8 @@ public sealed partial class ProxiesPage : Page
 
     public ProxiesPage()
     {
-        // 与 HomePage 一样缓存实例：切走再切回来不会重建、不会重复拉取
-        NavigationCacheMode = NavigationCacheMode.Required;
+        // Enabled：日常切页命中 Frame 缓存不重建；进轻量模式时可真正释放节点卡片视觉树
+        NavigationCacheMode = NavigationCacheMode.Enabled;
 
         InitializeComponent();
     }

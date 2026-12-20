@@ -17,6 +17,15 @@ public partial class ProxiesViewModel : ObservableObject
     private readonly CancellationTokenSource _autoTestCts = new();
     private readonly ClashApiClientProvider _clashApi = new();
 
+    /// <summary>手动测速的取消源：内核停 / 换代或窗口关闭时取消所有在途手动测速。</summary>
+    private CancellationTokenSource? _manualTestCts;
+
+    /// <summary>
+    /// 进轻量模式清空节点集合前记住的分组 UI 态（展开状态与排序方式）。
+    /// 体积仅几百字节，唤醒重新加载时无感还原。
+    /// </summary>
+    private Dictionary<string, (bool IsExpanded, ProxySortMode SortMode)>? _savedLightweightUiState;
+
     public ProxiesViewModel(MainViewModel main, DispatcherQueue dispatcher, AppSettingsService settings)
     {
         _main = main;
@@ -68,7 +77,7 @@ public partial class ProxiesViewModel : ObservableObject
                 return;
             }
 
-            if (!_settings.Current.AutoTestDelay || !_main.IsRunning)
+            if (!_settings.Current.AutoTestDelay || !_main.IsRunning || _main.IsInLightweightMode)
             {
                 continue;
             }
@@ -79,6 +88,11 @@ public partial class ProxiesViewModel : ObservableObject
 
     private async Task RunAutoTestAsync(CancellationToken ct)
     {
+        if (_main.IsInLightweightMode || !_main.IsRunning)
+        {
+            return;
+        }
+
         var api = EnsureApi(quiet: true);
         if (api is null || ProxyGroups.Count == 0)
         {
@@ -89,31 +103,88 @@ public partial class ProxiesViewModel : ObservableObject
         api.UnifiedDelay = _settings.Current.UnifiedDelay;
 
         // 优先测当前展开的组；都没展开就只测第一个（主 Selector / URLTest）
-        var targets = ProxyGroups.Where(group => group.IsExpanded).ToList();
+        var candidates = ProxyGroups.Where(group => group.IsExpanded).ToList();
+        if (candidates.Count == 0)
+        {
+            candidates = ProxyGroups.Take(1).ToList();
+        }
+
+        // 与手动测速互斥：IsTesting 已为 true 的组本轮直接跳过，避免两边并发写同一组节点
+        var targets = candidates.Where(group => !group.IsTesting).ToList();
         if (targets.Count == 0)
         {
-            targets = ProxyGroups.Take(1).ToList();
+            return;
         }
 
-        foreach (var group in targets)
+        // 只记录自动测速的起止和组数量，不记录节点名、测速地址或结果明细。
+        RuntimeEventLog.AutoTestStarted(targets.Count);
+        var tested = 0;
+        try
         {
-            if (ct.IsCancellationRequested)
+            foreach (var group in targets)
             {
-                return;
-            }
+                // 每次开测前复核：关窗 / 进入轻量 / 内核停止都要立即停下，不能继续探测
+                if (ct.IsCancellationRequested || _main.IsInLightweightMode || !_main.IsRunning)
+                {
+                    break;
+                }
 
-            try
-            {
-                await api.TestGroupDelayAsync(group, _dispatcher, ct);
-                group.RefreshSortIfNeeded();
-            }
-            catch (Exception)
-            {
-                // 单组失败不影响其它组
+                // 开始测速前再确认一次：防止等待期间被手动测速占用
+                if (group.IsTesting)
+                {
+                    continue;
+                }
+
+                group.IsTesting = true;
+                try
+                {
+                    await api.TestGroupDelayAsync(group, _dispatcher, ct);
+
+                    if (ct.IsCancellationRequested || _main.IsInLightweightMode || !_main.IsRunning)
+                    {
+                        break;
+                    }
+
+                    group.RefreshSortIfNeeded();
+                    tested++;
+                }
+                catch (Exception)
+                {
+                    // 单组失败不影响其它组
+                }
+                finally
+                {
+                    group.IsTesting = false;
+                }
             }
         }
+        finally
+        {
+            RuntimeEventLog.AutoTestFinished(tested);
+        }
 
-        _main.AppendLog($"[节点] 后台自动测速完成（{targets.Count} 个策略组）");
+        if (tested > 0)
+        {
+            _main.AppendLog($"[节点] 后台自动测速完成（{tested} 个策略组）");
+        }
+    }
+
+    /// <summary>
+    /// 进入后台轻量模式：取消在途手动测速、记录极小 UI 态后清空全部策略组与节点对象。
+    /// 必须在 UI 线程调用。
+    /// </summary>
+    public void EnterLightweightMode()
+    {
+        CancelManualTests();
+
+        if (ProxyGroups.Count > 0)
+        {
+            _savedLightweightUiState = ProxyGroups.ToDictionary(
+                group => group.Name,
+                group => (group.IsExpanded, group.SortMode),
+                StringComparer.Ordinal);
+            ProxyGroups.Clear();
+        }
     }
 
     /// <summary>切换到本页时调用：列表为空且内核在跑就自动拉一次（带端口就绪重试）。</summary>
@@ -144,7 +215,7 @@ public partial class ProxiesViewModel : ObservableObject
 
     public async Task TestGroupAsync(ProxyGroupItem group)
     {
-        if (group.IsTesting)
+        if (group.IsTesting || !_main.IsRunning || _main.IsInLightweightMode)
         {
             return;
         }
@@ -155,25 +226,90 @@ public partial class ProxiesViewModel : ObservableObject
             return;
         }
 
+        var cts = GetOrCreateManualTestCts();
+        var ct = cts.Token;
+        if (ct.IsCancellationRequested || !_main.IsRunning)
+        {
+            return;
+        }
+
         group.IsTesting = true;
         try
         {
             // 测速参数以设置页为准，每次开测前同步一次
             api.SpeedTestUrl = _settings.Current.SpeedTestUrl;
             api.UnifiedDelay = _settings.Current.UnifiedDelay;
-            await api.TestGroupDelayAsync(group, _dispatcher);
+            await api.TestGroupDelayAsync(group, _dispatcher, ct);
+
+            if (ct.IsCancellationRequested || !_main.IsRunning)
+            {
+                // 已被取消：ClashApiService 会保留节点旧延迟，这里不重排、不写完成/失败日志
+                return;
+            }
 
             // 正按延迟排序时，测完自动重排
             group.RefreshSortIfNeeded();
             _main.AppendLog($"[节点] {group.Name} 测速完成（{group.Nodes.Count} 个节点）");
         }
+        catch (OperationCanceledException)
+        {
+            // 停内核 / 内核重启 / 关窗：静默放弃，不记“测速失败”
+        }
         catch (Exception ex)
         {
-            _main.AppendLog($"[节点] 测速失败：{ex.Message}");
+            if (!ct.IsCancellationRequested)
+            {
+                _main.AppendLog($"[节点] 测速失败：{ex.Message}");
+            }
         }
         finally
         {
             group.IsTesting = false;
+        }
+    }
+
+    /// <summary>取当前手动测速取消源；已被取消换出时新建一个。</summary>
+    private CancellationTokenSource GetOrCreateManualTestCts()
+    {
+        while (true)
+        {
+            var existing = Volatile.Read(ref _manualTestCts);
+            if (existing is not null)
+            {
+                return existing;
+            }
+
+            var created = new CancellationTokenSource();
+            if (Interlocked.CompareExchange(ref _manualTestCts, created, null) is null)
+            {
+                return created;
+            }
+
+            // 与并发的另一次创建竞争失败：释放自己新建的实例
+            created.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// 取消所有在途手动测速，并让下一次手动测速使用新的取消源。
+    /// 这里只 Cancel 不 Dispose：取消后仍可能有探测任务持有该 token 在收尾，
+    /// 提前释放会把取消异常变成普通异常进而误标节点超时；CTS 无计时器资源，待任务全部退出后由 GC 回收。
+    /// </summary>
+    private void CancelManualTests()
+    {
+        var cts = Interlocked.Exchange(ref _manualTestCts, null);
+        if (cts is null)
+        {
+            return;
+        }
+
+        try
+        {
+            cts.Cancel();
+        }
+        catch (Exception)
+        {
+            // 取消只用于止损：已结束 / 已释放的 CTS 不再处理
         }
     }
 
@@ -243,11 +379,14 @@ public partial class ProxiesViewModel : ObservableObject
             var groups = await api.GetProxyGroupsAsync();
 
             // 刷新前记住展开态与排序方式：每次刷新都重建实例，
-            // 不保留的话用户刚展开第 3 组、切成"按延迟排序"，热重启后又回到第一组默认排序。
-            var previous = ProxyGroups.ToDictionary(
-                group => group.Name,
-                group => (group.IsExpanded, group.SortMode),
-                StringComparer.Ordinal);
+            // 不保留的话用户刚展开第 3 组、切成"按延迟排序"，热重启或轻量唤醒后又回到默认排序。
+            var previous = ProxyGroups.Count > 0
+                ? ProxyGroups.ToDictionary(
+                    group => group.Name,
+                    group => (group.IsExpanded, group.SortMode),
+                    StringComparer.Ordinal)
+                : (_savedLightweightUiState ?? new Dictionary<string, (bool IsExpanded, ProxySortMode SortMode)>(StringComparer.Ordinal));
+            _savedLightweightUiState = null;
 
             ProxyGroups.Clear();
             foreach (var info in groups)
@@ -407,6 +546,7 @@ public partial class ProxiesViewModel : ObservableObject
     public void Stop()
     {
         _autoTestCts.Cancel();
+        CancelManualTests();
         _clashApi.Dispose();
     }
 
@@ -421,6 +561,7 @@ public partial class ProxiesViewModel : ObservableObject
 
         if (!IsRunning)
         {
+            CancelManualTests();
             ProxyGroups.Clear();
         }
     }
@@ -435,8 +576,15 @@ public partial class ProxiesViewModel : ObservableObject
 
     private void OnKernelStarted(object? sender, EventArgs e)
     {
-        // 内核可能是热重启（换订阅 / 切 TUN），节点列表必须重新拉
+        // 内核换代：上一代在途的手动测速立刻作废，避免旧响应回写到新列表
+        CancelManualTests();
+
+        // 内核可能是热重启（换订阅 / 切 TUN），节点列表必须重新拉；
+        // 轻量模式期间不发起任何拉取，等唤醒时由 MainWindow 补拉一次
         ProxyGroups.Clear();
-        _ = EnsureLoadedAsync();
+        if (!_main.IsInLightweightMode)
+        {
+            _ = EnsureLoadedAsync();
+        }
     }
 }

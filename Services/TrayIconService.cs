@@ -16,6 +16,11 @@ public sealed class TrayIconService : IDisposable
     private const int WmLButtonDblClk = 0x0203;
     private const int WmRButtonUp = 0x0205;
     private const int WmContextMenu = 0x007B;
+    private const uint WmPowerBroadcast = 0x0218;
+
+    // WM_POWERBROADCAST 的 wParam：从睡眠/休眠恢复的时刻。只用来触发托盘图标自检，不触发内核重启。
+    private const int PbtApmResumeSuspend = 0x0007;
+    private const int PbtApmResumeAutomatic = 0x0012;
 
     private const uint NimAdd = 0;
     private const uint NimModify = 1;
@@ -41,6 +46,12 @@ public sealed class TrayIconService : IDisposable
     /// <summary>任务栏重建广播。消息窗口（HWND_MESSAGE）收不到 HWND_BROADCAST，必须用顶层窗口。</summary>
     private static readonly uint TaskbarCreatedMessage = RegisterWindowMessageW("TaskbarCreated");
 
+    /// <summary>托盘图标后台低频自愈间隔（30–60 秒区间）。</summary>
+    private static readonly TimeSpan WatchdogInterval = TimeSpan.FromSeconds(45);
+
+    /// <summary>电源恢复后延迟多久做一次托盘自检：给任务栏留出恢复时间，同时合并同一次唤醒的重复广播。</summary>
+    private static readonly TimeSpan ResumeEnsureDelay = TimeSpan.FromMilliseconds(2500);
+
     private readonly string _tooltip;
     private readonly Func<bool> _isCoreRunning;
     private readonly Action _showWindow;
@@ -62,12 +73,19 @@ public sealed class TrayIconService : IDisposable
 
     private int _retryRunning;
 
+    /// <summary>周期低频自愈计时器（UI 线程回调）：只做托盘图标探活与重建，绝不碰内核。</summary>
+    private DispatcherQueueTimer? _watchdogTimer;
+
+    /// <summary>电源恢复后的单次托盘自检计时器（UI 线程回调）；重复广播时重启计时做防抖合并。</summary>
+    private DispatcherQueueTimer? _resumeEnsureTimer;
+
     private IntPtr _hwnd;
     private IntPtr _icon;
     private IntPtr _instance;
     private string? _className;
     private bool _iconIsShared;
-    private bool _disposed;
+    private volatile bool _isVisible;
+    private volatile bool _disposed;
 
     public TrayIconService(
         string tooltip,
@@ -93,7 +111,12 @@ public sealed class TrayIconService : IDisposable
         _dispatcher = DispatcherQueue.GetForCurrentThread();
     }
 
-    public bool IsVisible { get; private set; }
+    /// <summary>托盘图标当前是否已登记。支持字段为 volatile：重试循环在后台线程读取。</summary>
+    public bool IsVisible
+    {
+        get => _isVisible;
+        private set => _isVisible = value;
+    }
 
     /// <summary>创建隐藏消息窗口并添加托盘图标。返回是否成功。</summary>
     public bool Show()
@@ -128,6 +151,9 @@ public sealed class TrayIconService : IDisposable
             _hwnd = CreateWindowExW(0, className, "SingBoxWinUI.Tray", 0, 0, 0, 0, 0, IntPtr.Zero, IntPtr.Zero, instance, IntPtr.Zero);
             if (_hwnd == IntPtr.Zero)
             {
+                // 窗口没建出来必须把刚注册的窗口类反注册掉，
+                // 否则下次 Show 会因 ERROR_CLASS_ALREADY_EXISTS 永久失败（窗口类泄漏）。
+                UnregisterClassW(className, instance);
                 return false;
             }
 
@@ -145,6 +171,9 @@ public sealed class TrayIconService : IDisposable
             {
                 ChangeWindowMessageFilterEx(_hwnd, TaskbarCreatedMessage, MsgfltAllow, IntPtr.Zero);
             }
+
+            // 隐藏窗口已就绪：启动周期低频自愈（每 45 秒一次 NIM_MODIFY 探活，失效时重建图标）。
+            StartWatchdog();
 
             _icon = LoadTrayIcon();
 
@@ -174,6 +203,20 @@ public sealed class TrayIconService : IDisposable
 
     private IntPtr WndProc(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam)
     {
+        // 仅旁路记录系统电源广播，原有消息处理与返回值不变。
+        if (message == WmPowerBroadcast)
+        {
+            RuntimeEventLog.SystemPowerBroadcast(wParam.ToInt64());
+
+            // 睡眠/休眠恢复后任务栏可能没把旧图标重新挂上：延迟 2.5 秒在 UI 线程做一次托盘自检。
+            // 这里只调度单次计时器、不阻塞 WndProc；只自愈托盘图标，绝不触发内核重启。
+            var powerEvent = unchecked((int)wParam.ToInt64());
+            if (powerEvent is PbtApmResumeSuspend or PbtApmResumeAutomatic)
+            {
+                ScheduleResumeEnsure();
+            }
+        }
+
         // 第二个实例发来的唤醒消息（可能是低权限进程，靠 ChangeWindowMessageFilterEx 放行）
         if (message == SingleInstance.WakeUpMessage && message != 0)
         {
@@ -248,15 +291,18 @@ public sealed class TrayIconService : IDisposable
             var data = BuildNotifyIconData();
             if (!Shell_NotifyIconW(NimAdd, ref data))
             {
+                RuntimeEventLog.TrayRegisterResult(false, deleteFirst, Marshal.GetLastWin32Error());
                 return false;
             }
 
             _nid = data;
             IsVisible = true;
+            RuntimeEventLog.TrayRegisterResult(true, deleteFirst, 0);
             return true;
         }
-        catch (Exception)
+        catch (Exception ex)
         {
+            RuntimeEventLog.TrayRegisterResult(false, deleteFirst, ex.HResult);
             return false;
         }
     }
@@ -281,12 +327,109 @@ public sealed class TrayIconService : IDisposable
                 return true;
             }
 
+            RuntimeEventLog.TrayProbeFailed(Marshal.GetLastWin32Error());
             return RegisterIcon(deleteFirst: true);
+        }
+        catch (Exception ex)
+        {
+            RuntimeEventLog.TrayProbeFailed(ex.HResult);
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// 由 Show 在隐藏窗口创建成功后调用一次：启动周期低频自愈计时器。
+    /// 回调在 UI 线程执行，复用 EnsureTrayIcon 的 NIM_MODIFY 探活与失败重建，不触碰内核。
+    /// </summary>
+    private void StartWatchdog()
+    {
+        if (_dispatcher is null || _watchdogTimer is not null || _disposed)
+        {
+            return;
+        }
+
+        try
+        {
+            var timer = _dispatcher.CreateTimer();
+            timer.Interval = WatchdogInterval;
+            timer.IsRepeating = true;
+            timer.Tick += OnWatchdogTick;
+            _watchdogTimer = timer;
+            timer.Start();
         }
         catch (Exception)
         {
-            return false;
+            // 自愈只是保底：计时器创建失败不影响托盘注册与主流程
         }
+    }
+
+    private void OnWatchdogTick(DispatcherQueueTimer sender, object args)
+    {
+        if (_disposed || _hwnd == IntPtr.Zero)
+        {
+            return;
+        }
+
+        // 开机补注册循环还在跑时让位给它，避免两条路径交替改写 _nid
+        if (Volatile.Read(ref _retryRunning) != 0)
+        {
+            return;
+        }
+
+        EnsureTrayIcon();
+    }
+
+    /// <summary>
+    /// 电源恢复广播的防抖调度：同一次唤醒常连发多条恢复广播，重复触发时重启同一个单次计时器，
+    /// 2.5 秒内没有新广播才在 UI 线程执行一次 EnsureTrayIcon。只调度计时器，不阻塞 WndProc。
+    /// </summary>
+    private void ScheduleResumeEnsure()
+    {
+        if (_disposed || _hwnd == IntPtr.Zero)
+        {
+            return;
+        }
+
+        try
+        {
+            var timer = _resumeEnsureTimer;
+            if (timer is null)
+            {
+                var dispatcher = _dispatcher ?? DispatcherQueue.GetForCurrentThread();
+                if (dispatcher is null)
+                {
+                    return;
+                }
+
+                timer = dispatcher.CreateTimer();
+                timer.Interval = ResumeEnsureDelay;
+                timer.IsRepeating = false;
+                timer.Tick += OnResumeEnsureTick;
+                _resumeEnsureTimer = timer;
+            }
+            else
+            {
+                // 先停再启，把倒计时重新拉回 2.5 秒
+                timer.Stop();
+            }
+
+            timer.Start();
+        }
+        catch (Exception)
+        {
+            // 调度失败只影响这一次电源恢复自检，不影响电源广播原有返回路径
+        }
+    }
+
+    private void OnResumeEnsureTick(DispatcherQueueTimer sender, object args)
+    {
+        if (_disposed || _hwnd == IntPtr.Zero)
+        {
+            return;
+        }
+
+        // 单次计时器，仅做托盘图标探活与重建；不触发任何内核操作
+        EnsureTrayIcon();
     }
 
     /// <summary>开机启动期后台重试：1s 一次、最多 60 次，全部在 UI 线程执行。</summary>
@@ -449,6 +592,7 @@ public sealed class TrayIconService : IDisposable
         }
 
         _disposed = true;
+        StopTimers();
 
         try
         {
@@ -487,6 +631,40 @@ public sealed class TrayIconService : IDisposable
                 }
 
                 _icon = IntPtr.Zero;
+            }
+        }
+        catch (Exception)
+        {
+            // 退出路径上不再抛
+        }
+    }
+
+    /// <summary>停止并解绑自愈计时器；两项各自吞异常，保证退出路径不抛。</summary>
+    private void StopTimers()
+    {
+        try
+        {
+            var watchdog = _watchdogTimer;
+            _watchdogTimer = null;
+            if (watchdog is not null)
+            {
+                watchdog.Stop();
+                watchdog.Tick -= OnWatchdogTick;
+            }
+        }
+        catch (Exception)
+        {
+            // 退出路径上不再抛
+        }
+
+        try
+        {
+            var resume = _resumeEnsureTimer;
+            _resumeEnsureTimer = null;
+            if (resume is not null)
+            {
+                resume.Stop();
+                resume.Tick -= OnResumeEnsureTick;
             }
         }
         catch (Exception)

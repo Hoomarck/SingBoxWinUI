@@ -403,13 +403,24 @@ public partial class ProfilesViewModel : ObservableObject
         {
             while (await timer.WaitForNextTickAsync(ct))
             {
+                // 轻量模式期间不下载订阅、不触发激活订阅的内核热重启
+                if (_main.IsInLightweightMode)
+                {
+                    continue;
+                }
+
                 var due = Profiles.Where(_profiles.IsDue).ToList();
 
                 foreach (var item in due)
                 {
-                    if (ct.IsCancellationRequested)
+                    if (ct.IsCancellationRequested || _main.IsInLightweightMode)
                     {
-                        return;
+                        if (ct.IsCancellationRequested)
+                        {
+                            return;
+                        }
+
+                        break;
                     }
 
                     try

@@ -54,10 +54,30 @@ public sealed class ClashApiService : IDisposable
             ? normalized.TrimEnd('/')
             : $"http://{normalized}";
 
-        _http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+        // UseProxy = false：Clash API 永远在内核本机回环上，绝不能继承系统/WinHTTP 代理，
+        // 否则开启系统代理后 API 请求会被绕回代理端口甚至形成自环。
+        _http = new HttpClient(
+            new SocketsHttpHandler
+            {
+                UseProxy = false,
+                PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+            },
+            disposeHandler: true)
+        {
+            Timeout = TimeSpan.FromSeconds(10),
+        };
 
         // /traffic 与 /memory 是长连接流，用 10 秒超时的客户端会在 10 秒后自己断掉
-        _streamHttp = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
+        _streamHttp = new HttpClient(
+            new SocketsHttpHandler
+            {
+                UseProxy = false,
+                PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+            },
+            disposeHandler: true)
+        {
+            Timeout = Timeout.InfiniteTimeSpan,
+        };
 
         if (!string.IsNullOrWhiteSpace(secret))
         {
@@ -278,8 +298,8 @@ public sealed class ClashApiService : IDisposable
         using var response = await _http.GetAsync($"{_baseUrl}/connections", ct);
         response.EnsureSuccessStatusCode();
 
-        var text = await response.Content.ReadAsStringAsync(ct);
-        using var document = JsonDocument.Parse(text);
+        await using var stream = await response.Content.ReadAsStreamAsync(ct);
+        using var document = await JsonDocument.ParseAsync(stream, cancellationToken: ct);
         var root = document.RootElement;
 
         var list = new List<ConnectionInfo>();
@@ -479,6 +499,12 @@ public sealed class ClashApiService : IDisposable
             return document.RootElement.TryGetProperty("delay", out var delay) && delay.TryGetInt32(out var value)
                 ? value
                 : 0;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // 调用方主动取消（切页 / 停内核）：原样上抛，交给 TestGroupDelayAsync 保留旧延迟值，
+            // 不能当成超时吞掉返回 0 把节点误标红。
+            throw;
         }
         catch (Exception)
         {

@@ -12,6 +12,12 @@ namespace SingBoxWinUI.Views;
 
 public sealed partial class LogsPage : Page
 {
+    /// <summary>页面是否在 Frame 中可见（缓存页切走后仍会收到集合变更，需据此跳过滚动）。</summary>
+    private bool _isPageVisible;
+
+    /// <summary>是否已排入一次低优先级滚动，用于把同一帧内的多次新增合并成一次。</summary>
+    private bool _scrollPending;
+
     public LogsViewModel ViewModel => App.Logs;
 
     /// <summary>本地化入口：界面上的 {x:Bind Loc.Xxx} 走这里。</summary>
@@ -20,46 +26,83 @@ public sealed partial class LogsPage : Page
 
     public LogsPage()
     {
-        NavigationCacheMode = NavigationCacheMode.Required;
+        NavigationCacheMode = NavigationCacheMode.Enabled;
         InitializeComponent();
 
-        // ItemsSource 赋值会把 SelectedIndex 重置成 -1。
-        // 页面 Loaded 时 ComboBox 自己的 Items 可能还没建好，直接推会被再次压成 -1，
-        // 所以挪到布局跑完之后的低优先级队列里再补一次。
-        Loaded += (_, _) => ScheduleComboRefresh();
-
-        // 切语言时选项列表会整表重建，ComboBox 的选中项会在布局之后才被清掉，
-        // 所以除了 VM 里的即时校正，这里再排一次低优先级校正兜住。
-        LocalizationService.Instance.LanguageChanged += (_, _) => ScheduleComboRefresh();
-
-        ViewModel.FilteredLogs.CollectionChanged += OnFilteredLogsChanged;
+        // 在 Loaded/Unloaded 配对挂摘全局事件，确保轻量模式淘汰页面后无强引用残留
+        Loaded += OnPageLoaded;
+        Unloaded += OnPageUnloaded;
     }
+
+    private void OnPageLoaded(object sender, RoutedEventArgs e)
+    {
+        LocalizationService.Instance.LanguageChanged -= OnLanguageChanged;
+        LocalizationService.Instance.LanguageChanged += OnLanguageChanged;
+
+        ViewModel.FilteredLogs.CollectionChanged -= OnFilteredLogsChanged;
+        ViewModel.FilteredLogs.CollectionChanged += OnFilteredLogsChanged;
+
+        ScheduleComboRefresh();
+    }
+
+    private void OnPageUnloaded(object sender, RoutedEventArgs e)
+    {
+        LocalizationService.Instance.LanguageChanged -= OnLanguageChanged;
+        ViewModel.FilteredLogs.CollectionChanged -= OnFilteredLogsChanged;
+    }
+
+    private void OnLanguageChanged(object? sender, EventArgs e) => ScheduleComboRefresh();
 
     protected override void OnNavigatedTo(NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
+        _isPageVisible = true;
 
         // 进页面先贴到底部（AutoScroll 开启时）
         if (ViewModel.AutoScroll && ViewModel.FilteredLogs.Count > 0)
         {
-            DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, ScrollToEnd);
+            ScheduleScrollToEnd();
         }
+    }
+
+    protected override void OnNavigatedFrom(NavigationEventArgs e)
+    {
+        base.OnNavigatedFrom(e);
+        _isPageVisible = false;
     }
 
     private void OnFilteredLogsChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
-        if (e.Action != NotifyCollectionChangedAction.Add || !ViewModel.AutoScroll)
+        if (!_isPageVisible
+            || e.Action != NotifyCollectionChangedAction.Add
+            || !ViewModel.AutoScroll)
         {
             return;
         }
 
         // 等布局跑完再滚，否则拿到的还是旧的 ScrollableHeight
-        DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, ScrollToEnd);
+        ScheduleScrollToEnd();
+    }
+
+    private void ScheduleScrollToEnd()
+    {
+        if (_scrollPending)
+        {
+            return;
+        }
+
+        _scrollPending = true;
+        if (!DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, ScrollToEnd))
+        {
+            _scrollPending = false;
+        }
     }
 
     private void ScrollToEnd()
     {
-        if (!ViewModel.AutoScroll || ViewModel.FilteredLogs.Count == 0)
+        _scrollPending = false;
+
+        if (!_isPageVisible || !ViewModel.AutoScroll || ViewModel.FilteredLogs.Count == 0)
         {
             return;
         }

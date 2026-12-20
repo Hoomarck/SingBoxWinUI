@@ -17,7 +17,7 @@
       * 所有清理动作只发生在 publish\SingBoxRunner 暂存目录内。
 
 .PARAMETER Version
-    版本号，用于归档文件名（默认 1.1.2）。
+    版本号，用于归档文件名（默认 1.1.3）。
 
 .PARAMETER OnlyRequiredRuleSets
     默认把 rulesets\ 下全部 .json 原样打包，保证解压后与源码一致。
@@ -33,11 +33,11 @@
     powershell -ExecutionPolicy Bypass -File .\publish.ps1
 
 .EXAMPLE
-    powershell -ExecutionPolicy Bypass -File .\publish.ps1 -Version 1.1.2 -IncludeAllPublicRuleSets
+    powershell -ExecutionPolicy Bypass -File .\publish.ps1 -Version 1.1.3 -IncludeAllPublicRuleSets
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = "1.1.2",
+    [string]$Version = "1.1.3",
     [string]$Configuration = "Release",
     [string]$Runtime = "win-x64",
     # 未安装 Inno Setup 时可显式传 ISCC.exe 路径（例如便携解压出来的那份）
@@ -268,6 +268,8 @@ Write-Step "4/7 私人数据脱敏"
 # 严禁进入发行包的文件（相对暂存目录）
 $forbiddenFiles = @(
     "Core\app_settings.json",       # 含 WebDAV 地址/账号/密码、上次配置路径
+    "Core\android_settings.json",   # 跨端同步带回的 Android 专属配置
+    "Core\sync_state.json",         # 本机 WebDAV 同步基线状态
     "Core\profiles.json",           # 订阅元数据（含订阅链接）
     "Core\running_config.json",     # 运行期合成配置
     "Core\cache.db",                # sing-box 缓存（含 fakeip 记录）
@@ -526,6 +528,8 @@ Write-Ok "必要文件齐全（$($mustHave.Count) 项）"
 # 反向检查：确认没有私人数据残留
 $leakPatterns = @(
     "Core\app_settings.json",
+    "Core\android_settings.json",
+    "Core\sync_state.json",
     "Core\profiles.json",
     "Core\profiles",
     "Core\running_config.json",
