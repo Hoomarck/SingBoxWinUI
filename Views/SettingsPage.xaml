@@ -15,20 +15,34 @@
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
-        <TextBlock
+        <!-- 固定标题块：不随页面滚动，所有设置页状态提示均在标题行右侧常驻展示 -->
+        <Grid
             Grid.Row="0"
-            Text="{x:Bind Loc.NavSettings, Mode=OneWay}"
-            Margin="0,0,0,12"
-            Style="{StaticResource SubtitleTextBlockStyle}" />
+            ColumnSpacing="16"
+            Margin="0,0,0,12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <TextBlock
+                Grid.Column="0"
+                Text="{x:Bind Loc.NavSettings, Mode=OneWay}"
+                VerticalAlignment="Center"
+                Style="{StaticResource SubtitleTextBlockStyle}" />
+
+            <InfoBar
+                Grid.Column="1"
+                VerticalAlignment="Center"
+                IsOpen="{x:Bind ViewModel.HasStatus, Mode=OneWay}"
+                IsClosable="True"
+                CloseButtonClick="OnStatusInfoBarClosed"
+                Severity="Informational"
+                Message="{x:Bind ViewModel.StatusMessage, Mode=OneWay}" />
+        </Grid>
 
         <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
             <StackPanel Spacing="12">
-
-                <InfoBar
-                    IsOpen="{x:Bind ViewModel.HasStatus, Mode=OneWay}"
-                    IsClosable="False"
-                    Severity="Informational"
-                    Message="{x:Bind ViewModel.StatusMessage, Mode=OneWay}" />
 
 
                 <!-- 启动与后台 -->

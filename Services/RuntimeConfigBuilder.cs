@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.IO;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
@@ -178,7 +177,7 @@ public static class RuntimeConfigBuilder
 
         var targetPath = Path.Combine(options.CoreDirectory, RuntimeConfigFileName);
         var json = root.ToJsonString(JsonDefaults.Indented);
-        File.WriteAllText(targetPath, json, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        AtomicFileHelper.WriteAllTextUtf8(targetPath, json);
 
         return new RuntimeConfigResult(targetPath, notes, controller, secret, mixedPort);
     }
@@ -535,6 +534,8 @@ public static class RuntimeConfigBuilder
         }
     }
 
+    private const int KernelVersionTimeoutMs = 3000;
+
     private static readonly object KernelVersionGate = new();
 
     private static readonly Dictionary<string, Version?> KernelVersionCache = new(StringComparer.Ordinal);
@@ -600,22 +601,21 @@ public static class RuntimeConfigBuilder
                 return null;
             }
 
-            var text = process.StandardOutput.ReadToEnd();
+            // 两条管道必须同时开始读：先同步读完一路时，另一路写满缓冲区会把子进程卡住，
+            // ReadToEnd 永远等不到 EOF，后面的超时判定也就根本没有机会执行
+            var stdoutTask = process.StandardOutput.ReadToEndAsync();
+            var stderrTask = process.StandardError.ReadToEndAsync();
 
-            if (!process.WaitForExit(3000))
+            if (!process.WaitForExit(KernelVersionTimeoutMs))
             {
-                try
-                {
-                    process.Kill(entireProcessTree: true);
-                }
-                catch (Exception)
-                {
-                    // 忽略
-                }
-
+                TryKillProcess(process);
+                DrainStreams(stdoutTask, stderrTask);
                 return null;
             }
 
+            DrainStreams(stdoutTask, stderrTask);
+
+            var text = stdoutTask.IsCompletedSuccessfully ? stdoutTask.Result : string.Empty;
             var match = Regex.Match(text, @"version\s+(\d+)\.(\d+)(?:\.(\d+))?");
             if (!match.Success)
             {
@@ -649,6 +649,10 @@ public static class RuntimeConfigBuilder
 
         return !ProbeAccepts(coreDirectory, probeName, probeConfig);
     }
+
+    private const int ProbeTimeoutMs = 5000;
+
+    private const int StreamDrainTimeoutMs = 2000;
 
     private static readonly object ProbeGate = new();
 
@@ -724,22 +728,20 @@ public static class RuntimeConfigBuilder
                 return true;
             }
 
-            var stderr = process.StandardError.ReadToEnd();
+            // 与 ReadKernelVersion 同理：stdout / stderr 并发读取，避免任一路写满缓冲区造成死锁
+            var stdoutTask = process.StandardOutput.ReadToEndAsync();
+            var stderrTask = process.StandardError.ReadToEndAsync();
 
-            if (!process.WaitForExit(5000))
+            if (!process.WaitForExit(ProbeTimeoutMs))
             {
-                try
-                {
-                    process.Kill(entireProcessTree: true);
-                }
-                catch (Exception)
-                {
-                    // 忽略
-                }
-
+                TryKillProcess(process);
+                DrainStreams(stdoutTask, stderrTask);
                 return true;
             }
 
+            DrainStreams(stdoutTask, stderrTask);
+
+            var stderr = stderrTask.IsCompletedSuccessfully ? stderrTask.Result : string.Empty;
             return process.ExitCode == 0 && !stderr.Contains("FATAL", StringComparison.OrdinalIgnoreCase);
         }
         catch (Exception)
@@ -757,6 +759,47 @@ public static class RuntimeConfigBuilder
                 // 临时文件删不掉不影响功能
             }
         }
+    }
+
+    /// <summary>超时后强杀子进程及其整棵进程树；进程可能刚好自行退出或无权结束，失败一律忽略。</summary>
+    private static void TryKillProcess(System.Diagnostics.Process process)
+    {
+        try
+        {
+            process.Kill(entireProcessTree: true);
+        }
+        catch (Exception)
+        {
+            // 忽略
+        }
+    }
+
+    /// <summary>
+    /// 有界等待两条已并发启动的重定向管道读完，并观察全部读取异常。
+    /// 超时不再阻塞调用方；迟到的异常由续延接管，避免变成 UnobservedTaskException。
+    /// </summary>
+    private static void DrainStreams(Task<string> stdoutTask, Task<string> stderrTask)
+    {
+        try
+        {
+            Task.WhenAll(stdoutTask, stderrTask).Wait(StreamDrainTimeoutMs);
+        }
+        catch (Exception)
+        {
+            // 子进程被强杀或管道断开时读取会以异常收场，这里观察后丢弃
+        }
+
+        ObserveStreamFault(stdoutTask);
+        ObserveStreamFault(stderrTask);
+    }
+
+    private static void ObserveStreamFault(Task streamTask)
+    {
+        _ = streamTask.ContinueWith(
+            static task => _ = task.Exception,
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
     }
 
     /// <summary>

@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Microsoft.UI.Dispatching;
 using SingBoxWinUI.Models;
 using SingBoxWinUI.Services;
 using Windows.ApplicationModel.DataTransfer;
@@ -19,7 +20,13 @@ public partial class LogsViewModel : ObservableObject
 
     private readonly MainViewModel _main;
 
+    /// <summary>所属 UI 线程的调度器；无头测试环境取不到时为 null，计数通知退化为同步直发。</summary>
+    private readonly DispatcherQueue? _dispatcher = DispatcherQueue.GetForCurrentThread();
+
     private CancellationTokenSource? _searchCts;
+
+    /// <summary>是否已有一次低优先级计数通知在队列里，用于把同一批高频增删合并成一次。</summary>
+    private bool _countsNotifyPending;
 
     public LogsViewModel(MainViewModel main)
     {
@@ -116,7 +123,16 @@ public partial class LogsViewModel : ObservableObject
             case NotifyCollectionChangedAction.Remove when e.OldItems is not null:
                 foreach (var item in e.OldItems.OfType<LogEntry>())
                 {
-                    FilteredLogs.Remove(item);
+                    // MainViewModel.TrimLogsIfNeeded 始终从头部裁剪：首项命中可直接 O(1) 移除，
+                    // 否则再退回按引用查找的线性 Remove。
+                    if (FilteredLogs.Count > 0 && ReferenceEquals(FilteredLogs[0], item))
+                    {
+                        FilteredLogs.RemoveAt(0);
+                    }
+                    else
+                    {
+                        FilteredLogs.Remove(item);
+                    }
                 }
 
                 break;
@@ -126,7 +142,7 @@ public partial class LogsViewModel : ObservableObject
                 return;
         }
 
-        NotifyCounts();
+        ScheduleNotifyCounts();
     }
 
     private void Rebuild()
@@ -172,6 +188,7 @@ public partial class LogsViewModel : ObservableObject
             }
         }
 
+        _countsNotifyPending = false;
         NotifyCounts();
     }
 
@@ -199,6 +216,38 @@ public partial class LogsViewModel : ObservableObject
         OnPropertyChanged(nameof(CountText));
         OnPropertyChanged(nameof(HasLogs));
         OnPropertyChanged(nameof(HasNoLogs));
+    }
+
+    /// <summary>
+    /// 日志高频流入时 Add / Remove 会连续触发几十上百次，计数变更通知没必要逐条发：
+    /// 有 UI 调度器就合并到一次低优先级回调里，没有（无头环境）则同步直发。
+    /// </summary>
+    private void ScheduleNotifyCounts()
+    {
+        if (_dispatcher is null)
+        {
+            NotifyCounts();
+            return;
+        }
+
+        if (_countsNotifyPending)
+        {
+            return;
+        }
+
+        _countsNotifyPending = true;
+        if (!_dispatcher.TryEnqueue(DispatcherQueuePriority.Low, FlushNotifyCounts))
+        {
+            // 调度器已关闭，排不进去：复位标志并直接通知，避免标志永久卡在 true。
+            _countsNotifyPending = false;
+            NotifyCounts();
+        }
+    }
+
+    private void FlushNotifyCounts()
+    {
+        _countsNotifyPending = false;
+        NotifyCounts();
     }
 
     private bool Matches(LogEntry entry)
@@ -253,6 +302,7 @@ public partial class LogsViewModel : ObservableObject
         _main.Logs.Clear();
         FilteredLogs.Clear();
         StatusText = LocalizationService.Instance.LogsCleared();
+        _countsNotifyPending = false;
         NotifyCounts();
     }
 }

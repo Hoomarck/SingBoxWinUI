@@ -84,6 +84,49 @@ public sealed class SingBoxService : IDisposable
     }
 
     /// <summary>
+    /// 读取内核进程当前的工作集字节数（任务管理器口径），不构造 <see cref="Process"/> 对象。
+    /// 未运行、OpenProcess 失败、读取失败或进程恰好退出时返回 false 且 workingSetBytes 为 0。
+    /// </summary>
+    public bool TryGetWorkingSetBytes(out long workingSetBytes)
+    {
+        workingSetBytes = 0;
+
+        var pid = ProcessId;
+        if (pid is null)
+        {
+            return false;
+        }
+
+        var handle = OpenProcess(ProcessQueryLimitedInformation, false, pid.Value);
+        if (handle == IntPtr.Zero)
+        {
+            return false;
+        }
+
+        try
+        {
+            var size = (uint)Marshal.SizeOf<ProcessMemoryCounters>();
+            if (!K32GetProcessMemoryInfo(handle, out var counters, size))
+            {
+                workingSetBytes = 0;
+                return false;
+            }
+
+            workingSetBytes = (long)counters.WorkingSetSize.ToUInt64();
+            return true;
+        }
+        catch (Exception)
+        {
+            workingSetBytes = 0;
+            return false;
+        }
+        finally
+        {
+            CloseHandle(handle);
+        }
+    }
+
+    /// <summary>
     /// 配置里 rule_set 用的相对路径是 ../rulesets/，相对的是工作目录（CoreDirectory），
     /// 所以实际位置是 Core 的同级目录。
     /// </summary>
@@ -91,13 +134,16 @@ public sealed class SingBoxService : IDisposable
         Path.GetFullPath(Path.Combine(CoreDirectory, "..", "rulesets"));
 
     /// <summary>
-    /// 结束「指向同一个 sing-box.exe」的残留进程，返回 (已结束数, 因权限不足没能结束的数)。
+    /// 结束「指向同一个 sing-box.exe」的残留进程，返回 (已确认退出数, 强杀后等待超时数, 因权限不足没能结束的数)。
     /// 场景：上次 App 被强杀 / 崩溃 / 关机中断，内核成了孤儿还在跑。
     /// 它一直持有 Core\cache.db 的排他锁（bbolt flock），新内核拿不到锁就会
     /// 报 "initialize cache-file: timeout" 并以退出码 1 直接退出。
     /// 只按 exe 绝对路径匹配，不会误杀用户自己另装的 sing-box。
+    /// Killed：已发出强杀且在 waitMs 内确认退出（cache.db 锁已释放）；
+    /// TimedOut：已发出强杀但 WaitForExit 在 waitMs 内未确认退出，锁可能仍被占着；
+    /// Denied：确认是目标进程但强杀被拒（几乎都是对方权限更高）。
     /// </summary>
-    public (int Killed, int Denied) KillStrayInstances(int waitMs = 3000)
+    public (int Killed, int TimedOut, int Denied) KillStrayInstances(int waitMs = 3000)
     {
         string expected;
         try
@@ -106,10 +152,11 @@ public sealed class SingBoxService : IDisposable
         }
         catch (Exception)
         {
-            return (0, 0);
+            return (0, 0, 0);
         }
 
         var killed = 0;
+        var timedOut = 0;
         var denied = 0;
 
         foreach (var process in Process.GetProcessesByName("sing-box"))
@@ -132,8 +179,14 @@ public sealed class SingBoxService : IDisposable
 
                 matched = true;
                 process.Kill(entireProcessTree: true);
-                process.WaitForExit(waitMs);
-                killed++;
+                if (process.WaitForExit(waitMs))
+                {
+                    killed++;
+                }
+                else
+                {
+                    timedOut++;
+                }
             }
             catch (Exception)
             {
@@ -149,7 +202,7 @@ public sealed class SingBoxService : IDisposable
             }
         }
 
-        return (killed, denied);
+        return (killed, timedOut, denied);
     }
 
     private const uint ProcessQueryLimitedInformation = 0x1000;
@@ -164,6 +217,30 @@ public sealed class SingBoxService : IDisposable
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool CloseHandle(IntPtr handle);
+
+    /// <summary>
+    /// PROCESS_MEMORY_COUNTERS（psapi.h）。SIZE_T 字段一律用 <see cref="UIntPtr"/>，
+    /// 保证 x64 / ARM64（8 字节）与 x86（4 字节）下的布局和原生结构一致。
+    /// </summary>
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ProcessMemoryCounters
+    {
+        public uint cb;
+        public uint PageFaultCount;
+        public UIntPtr PeakWorkingSetSize;
+        public UIntPtr WorkingSetSize;
+        public UIntPtr QuotaPeakPagedPoolUsage;
+        public UIntPtr QuotaPagedPoolUsage;
+        public UIntPtr QuotaPeakNonPagedPoolUsage;
+        public UIntPtr QuotaNonPagedPoolUsage;
+        public UIntPtr PagefileUsage;
+        public UIntPtr PeakPagefileUsage;
+    }
+
+    // K32GetProcessMemoryInfo 自 Windows 7 起由 kernel32.dll 直接导出，无需再加载 psapi.dll。
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool K32GetProcessMemoryInfo(
+        IntPtr process, out ProcessMemoryCounters counters, uint cb);
 
     /// <summary>
     /// 取进程可执行文件路径。优先 Process.MainModule；读不到（对方权限更高）时
@@ -368,15 +445,18 @@ public sealed class SingBoxService : IDisposable
         process.Exited += (_, _) =>
         {
             int exitCode = -1;
+            int pid = -1;
             try
             {
                 exitCode = process.ExitCode;
+                pid = process.Id;
             }
             catch (InvalidOperationException)
             {
                 // 进程对象已释放，退出码不可用
             }
 
+            RuntimeEventLog.KernelExited(pid, exitCode);
             Exited?.Invoke(this, exitCode);
         };
 
@@ -395,6 +475,7 @@ public sealed class SingBoxService : IDisposable
         }
 
         _process = process;
+        RuntimeEventLog.KernelStarted(process.Id);
         process.BeginOutputReadLine();
         process.BeginErrorReadLine();
         return true;

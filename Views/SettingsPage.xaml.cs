@@ -10,6 +10,9 @@ namespace SingBoxWinUI.Views;
 
 public sealed partial class SettingsPage : Page
 {
+    /// <summary>复用的设置页 ViewModel：轻量模式释放 XAML 视觉树后重建页面时，不重复探测内核/更新。</summary>
+    private static SettingsViewModel? _sharedViewModel;
+
     public SettingsViewModel ViewModel { get; }
 
     public RuleSetsViewModel RuleSets => App.RuleSets;
@@ -22,22 +25,30 @@ public sealed partial class SettingsPage : Page
 
     public SettingsPage()
     {
-        // 与其它页一致：缓存实例，切走再回来不重建（也就不会重复探测内核版本）
-        NavigationCacheMode = NavigationCacheMode.Required;
+        // Enabled：日常切页命中缓存不重建；进轻量模式清空 CacheSize 时允许真正释放 XAML 视觉树
+        NavigationCacheMode = NavigationCacheMode.Enabled;
 
-        ViewModel = new SettingsViewModel(App.AppSettings);
+        ViewModel = _sharedViewModel ??= new SettingsViewModel(App.AppSettings);
 
         InitializeComponent();
 
-        // ItemsSource 赋值会把 SelectedIndex 重置成 -1。
-        // 页面 Loaded 时 ComboBox 自己的 Items 可能还没建好，直接推会被再次压成 -1，
-        // 所以挪到布局跑完之后的低优先级队列里再补一次。
-        Loaded += (_, _) => ScheduleComboRefresh();
-
-        // 切语言时选项列表会整表重建，ComboBox 的选中项会在布局之后才被清掉，
-        // 所以除了 VM 里的即时校正，这里再排一次低优先级校正兜住。
-        LocalizationService.Instance.LanguageChanged += (_, _) => ScheduleComboRefresh();
+        Loaded += OnPageLoaded;
+        Unloaded += OnPageUnloaded;
     }
+
+    private void OnPageLoaded(object sender, RoutedEventArgs e)
+    {
+        LocalizationService.Instance.LanguageChanged -= OnLanguageChanged;
+        LocalizationService.Instance.LanguageChanged += OnLanguageChanged;
+        ScheduleComboRefresh();
+    }
+
+    private void OnPageUnloaded(object sender, RoutedEventArgs e)
+    {
+        LocalizationService.Instance.LanguageChanged -= OnLanguageChanged;
+    }
+
+    private void OnLanguageChanged(object? sender, EventArgs e) => ScheduleComboRefresh();
 
     // ---- sing-box 内核更新 ----
 
@@ -79,6 +90,7 @@ public sealed partial class SettingsPage : Page
 
         try
         {
+            App.AppSettings.Flush();
             var data = App.Backup.CreateBackup();
             await File.WriteAllBytesAsync(pick.Path, data);
             ViewModel.StatusMessage = Loc.Say(
@@ -129,11 +141,36 @@ public sealed partial class SettingsPage : Page
     {
         try
         {
-            var data = App.Backup.CreateBackup();
-            var target = await App.Backup.WebDavBackupAsync(App.AppSettings.Current, data);
-            ViewModel.StatusMessage = Loc.Say(
-                $"WebDAV 可用，测试备份已上传：{target}",
-                $"WebDAV reachable, test backup uploaded: {target}");
+            App.AppSettings.Flush();
+            ViewModel.StatusMessage = Loc.Say("正在测试 WebDAV 连接…", "Testing WebDAV connection...");
+            var result = await App.Backup.WebDavTestConnectionAsync(App.AppSettings.Current);
+
+            if (result.RemoteBackup.Exists)
+            {
+                var updatedText = result.RemoteBackup.LastModified is { } lm
+                    ? lm.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture)
+                    : null;
+
+                ViewModel.StatusMessage = updatedText is not null
+                    ? Loc.Say(
+                        $"WebDAV 连接正常，云端已有备份（更新于 {updatedText}）",
+                        $"WebDAV reachable; remote backup exists (updated {updatedText})")
+                    : Loc.Say(
+                        "WebDAV 连接正常，云端已有备份",
+                        "WebDAV reachable; remote backup exists");
+            }
+            else if (result.DirectoryCreated)
+            {
+                ViewModel.StatusMessage = Loc.Say(
+                    "WebDAV 连接正常（已自动创建目录），云端暂无备份",
+                    "WebDAV reachable (directory created); no remote backup yet");
+            }
+            else
+            {
+                ViewModel.StatusMessage = Loc.Say(
+                    "WebDAV 连接正常，云端暂无备份",
+                    "WebDAV reachable; no remote backup yet");
+            }
         }
         catch (Exception ex)
         {
@@ -145,12 +182,25 @@ public sealed partial class SettingsPage : Page
     {
         try
         {
-            ViewModel.StatusMessage = LocalizationService.Instance.Say("正在上传 WebDAV 备份…", "Uploading WebDAV backup...");
-            var data = App.Backup.CreateBackup();
+            App.AppSettings.Flush();
+            ViewModel.StatusMessage = Loc.Say("正在检查云端备份状态…", "Checking remote backup status...");
+            var check = await App.Backup.CheckRemoteConflictAsync(App.AppSettings.Current);
+
+            if (check.HasConflict)
+            {
+                if (!await ConfirmWebDavOverwriteAsync(check))
+                {
+                    ViewModel.StatusMessage = Loc.Say("已取消上传，云端备份保持不变", "Upload cancelled; remote backup unchanged");
+                    return;
+                }
+            }
+
+            ViewModel.StatusMessage = Loc.Say("正在上传 WebDAV 备份…", "Uploading WebDAV backup...");
+            var data = App.Backup.CreateBackup(revision: check.SuggestedNextRevision);
             var target = await App.Backup.WebDavBackupAsync(App.AppSettings.Current, data);
             ViewModel.StatusMessage = Loc.Say(
-                $"已上传 {data.Length / 1024} KB 到 {target}",
-                $"Uploaded {data.Length / 1024} KB to {target}");
+                $"已上传 {data.Length / 1024} KB 到 {target}（rev {check.SuggestedNextRevision}）",
+                $"Uploaded {data.Length / 1024} KB to {target} (rev {check.SuggestedNextRevision})");
         }
         catch (Exception ex)
         {
@@ -167,11 +217,13 @@ public sealed partial class SettingsPage : Page
 
         try
         {
+            App.AppSettings.Flush();
             ViewModel.StatusMessage = LocalizationService.Instance.Say("正在下载云端备份…", "Downloading cloud backup...");
-            var bytes = await App.Backup.WebDavDownloadAsync(App.AppSettings.Current);
+            var download = await App.Backup.WebDavDownloadWithMetadataAsync(App.AppSettings.Current);
 
-            using var stream = new MemoryStream(bytes);
+            using var stream = new MemoryStream(download.Payload, writable: false);
             var count = App.Backup.Restore(stream);
+            App.Backup.RecordSyncedState(download.Etag, download.Manifest, overrideSharedHash: App.Backup.ComputeSharedHash());
 
             await App.ReloadAfterRestoreAsync();
             ViewModel.ReloadFromSettings();
@@ -183,6 +235,64 @@ public sealed partial class SettingsPage : Page
         {
             ViewModel.StatusMessage = Loc.Say($"WebDAV 恢复失败：{ex.Message}", $"WebDAV restore failed: {ex.Message}");
         }
+    }
+
+    private async Task<bool> ConfirmWebDavOverwriteAsync(WebDavConflictCheckResult check)
+    {
+        var metaZh = BuildRemoteMetaText(check, english: false);
+        var metaEn = BuildRemoteMetaText(check, english: true);
+
+        var content = Loc.Say(
+            $"云端备份可能来自其他设备（如手机端）{metaZh}，确定用本机配置覆盖云端吗？",
+            $"The remote backup may come from another device (such as mobile){metaEn}. Overwrite it with your local configuration?");
+
+        var dialog = new ContentDialog
+        {
+            Title = Loc.Say("确认覆盖云端备份", "Overwrite Remote Backup?"),
+            Content = content,
+            PrimaryButtonText = Loc.Say("覆盖上传", "Overwrite"),
+            CloseButtonText = Loc.CommonCancel,
+            DefaultButton = ContentDialogButton.Close,
+            XamlRoot = XamlRoot,
+        };
+
+        return await _dialogs.ShowAsync(dialog) == ContentDialogResult.Primary;
+    }
+
+    private static string BuildRemoteMetaText(WebDavConflictCheckResult check, bool english)
+    {
+        var details = new List<string>(2);
+        if (!string.IsNullOrWhiteSpace(check.RemoteSourceDevice))
+        {
+            details.Add(english
+                ? $"source: {check.RemoteSourceDevice}"
+                : $"来源：{check.RemoteSourceDevice}");
+        }
+
+        if (!string.IsNullOrWhiteSpace(check.RemoteUpdatedAt)
+            && DateTimeOffset.TryParse(
+                check.RemoteUpdatedAt,
+                System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.RoundtripKind,
+                out var parsed))
+        {
+            var text = parsed.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+            details.Add(english ? $"updated: {text}" : $"时间：{text}");
+        }
+        else if (check.RemoteLastModified is { } lm)
+        {
+            var text = lm.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+            details.Add(english ? $"updated: {text}" : $"时间：{text}");
+        }
+
+        if (details.Count == 0)
+        {
+            return string.Empty;
+        }
+
+        return english
+            ? $" ({string.Join(", ", details)})"
+            : $"（{string.Join("，", details)}）";
     }
 
     private void OnWebDavPasswordChanged(object sender, RoutedEventArgs e)
@@ -206,6 +316,11 @@ public sealed partial class SettingsPage : Page
         };
 
         return await _dialogs.ShowAsync(dialog) == ContentDialogResult.Primary;
+    }
+
+    private void OnStatusInfoBarClosed(InfoBar sender, object args)
+    {
+        ViewModel.StatusMessage = string.Empty;
     }
 
     private void ScheduleComboRefresh() => DispatcherQueue.TryEnqueue(

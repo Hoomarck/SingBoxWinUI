@@ -1,11 +1,14 @@
-using System.Text.Json.Serialization;
+using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Net.Http;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 using CommunityToolkit.Mvvm.ComponentModel;
 using SingBoxWinUI.Helpers;
 using SingBoxWinUI.ViewModels;
@@ -110,6 +113,9 @@ public sealed record RuleSetUpdateResult(
         LocalizationService.Instance.RuleSetResult(Updated, Pending, Skipped, Failed);
 }
 
+/// <summary>一次本地规则集透明编译为二进制 .srs 的统计结果。</summary>
+public sealed record RuleSetCompileResult(int Compiled, int Cached, int Rewritten, int Failed);
+
 /// <summary>
 /// 规则集更新：扫描 rulesets\、按模板拼远程地址、优先走自身代理下载、
 /// 校验通过后原子替换本地文件。
@@ -120,10 +126,13 @@ public sealed class RuleSetUpdateService
     public const string DefaultBaseUrl =
         "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/{category}/{short}.json";
 
+    private const string CompiledDirectoryName = ".compiled";
+
     private readonly AppSettingsService _settings;
     private readonly MainViewModel _main;
     private readonly string _rulesetsDirectory;
     private readonly string _pendingDirectory;
+    private readonly string _compiledDirectory;
     private readonly string _coreDirectory;
 
     public RuleSetUpdateService(AppSettingsService settings, MainViewModel main, string coreDirectory)
@@ -138,6 +147,9 @@ public sealed class RuleSetUpdateService
         // 内核运行中下载到的新版本先放这里，等内核停下、下次启动前再原子替换。
         // 直接覆盖正在被懒加载的规则集会让内核 exit 1。
         _pendingDirectory = Path.Combine(_rulesetsDirectory, PendingDirectoryName);
+
+        // 本地 .json 规则集透明编译后的二进制 .srs 缓存目录：只供 running_config.json 引用，不污染用户文件
+        _compiledDirectory = Path.Combine(_rulesetsDirectory, CompiledDirectoryName);
     }
 
     private const string PendingDirectoryName = ".pending";
@@ -734,7 +746,7 @@ public sealed class RuleSetUpdateService
         }
 
         var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(45) };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("SingBoxRunner/1.0");
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("SingBoxWinUI");
         return client;
     }
 
@@ -871,7 +883,13 @@ public sealed class RuleSetUpdateService
                 if (entry.TryGetProperty("path", out var pathElement)
                     && pathElement.GetString() is { Length: > 0 } localPath)
                 {
-                    yield return Path.GetFileName(localPath.Replace('/', Path.DirectorySeparatorChar));
+                    var normalized = localPath.Replace('/', Path.DirectorySeparatorChar);
+                    if (IsInsideCompiledCache(normalized))
+                    {
+                        continue;
+                    }
+
+                    yield return Path.GetFileName(normalized);
                 }
             }
         }
@@ -1001,4 +1019,288 @@ public sealed class RuleSetUpdateService
             return false;
         }
     }
+
+    /// <summary>
+    /// 启动内核前：将 running_config.json 中引用的本地 .json（source）规则集透明编译缓存为二进制 .srs，
+    /// 仅改写 running_config.json 的 path/format 为 binary，绝不改动用户原始 config/mixin/rulesets\*.json。
+    /// 已存在且不旧于源 .json 的有效 .srs 直接命中缓存；单个编译失败自动回退原 .json，绝不阻断启动。
+    /// </summary>
+    public async Task<RuleSetCompileResult> CompileLocalRuleSetsToBinaryAsync(
+        string runningConfigPath,
+        string singBoxExecutablePath,
+        CancellationToken ct = default)
+    {
+        if (!File.Exists(runningConfigPath) || !File.Exists(singBoxExecutablePath))
+        {
+            return new RuleSetCompileResult(0, 0, 0, 0);
+        }
+
+        JsonNode? parsed;
+        try
+        {
+            parsed = JsonNode.Parse(
+                await File.ReadAllTextAsync(runningConfigPath, ct).ConfigureAwait(false),
+                documentOptions: JsonDefaults.DocumentOptions);
+        }
+        catch (Exception)
+        {
+            return new RuleSetCompileResult(0, 0, 0, 0);
+        }
+
+        if (parsed is not JsonObject root
+            || root["route"] is not JsonObject route
+            || route["rule_set"] is not JsonArray ruleSets)
+        {
+            return new RuleSetCompileResult(0, 0, 0, 0);
+        }
+
+        var baseDirectory = Path.GetDirectoryName(Path.GetFullPath(runningConfigPath)) ?? _coreDirectory;
+        var candidates = new List<(JsonObject Entry, string SourcePath, string TargetSrsPath)>();
+        var uniqueJobs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var node in ruleSets.OfType<JsonObject>())
+        {
+            var type = node["type"]?.GetValue<string>();
+            if (!string.Equals(type, "local", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var format = node["format"]?.GetValue<string>();
+            var rawPath = node["path"]?.GetValue<string>();
+            if (string.IsNullOrWhiteSpace(rawPath)
+                || !rawPath.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (!string.IsNullOrEmpty(format)
+                && !string.Equals(format, "source", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            string sourcePath;
+            try
+            {
+                sourcePath = Path.GetFullPath(Path.Combine(
+                    baseDirectory,
+                    rawPath.Replace('/', Path.DirectorySeparatorChar)));
+            }
+            catch (Exception)
+            {
+                continue;
+            }
+
+            if (!File.Exists(sourcePath) || new FileInfo(sourcePath).Length == 0)
+            {
+                continue;
+            }
+
+            var targetSrsPath = GetCompiledSrsPath(sourcePath);
+            candidates.Add((node, sourcePath, targetSrsPath));
+            uniqueJobs.TryAdd(sourcePath, targetSrsPath);
+        }
+
+        if (uniqueJobs.Count == 0)
+        {
+            return new RuleSetCompileResult(0, 0, 0, 0);
+        }
+
+        Directory.CreateDirectory(_compiledDirectory);
+
+        var compiled = 0;
+        var cached = 0;
+        var failed = 0;
+        var readyMap = new ConcurrentDictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+
+        var parallelOptions = new ParallelOptions
+        {
+            MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount, 2, 4),
+            CancellationToken = ct,
+        };
+
+        await Parallel.ForEachAsync(uniqueJobs, parallelOptions, async (job, token) =>
+        {
+            var (sourcePath, targetSrsPath) = (job.Key, job.Value);
+            if (IsCompiledCacheFresh(sourcePath, targetSrsPath))
+            {
+                Interlocked.Increment(ref cached);
+                readyMap[sourcePath] = true;
+                return;
+            }
+
+            if (await CompileSingleRuleSetAsync(singBoxExecutablePath, sourcePath, targetSrsPath, token).ConfigureAwait(false))
+            {
+                Interlocked.Increment(ref compiled);
+                readyMap[sourcePath] = true;
+            }
+            else
+            {
+                Interlocked.Increment(ref failed);
+                readyMap[sourcePath] = false;
+            }
+        }).ConfigureAwait(false);
+
+        var rewritten = 0;
+        foreach (var (entry, sourcePath, targetSrsPath) in candidates)
+        {
+            if (readyMap.TryGetValue(sourcePath, out var ok) && ok)
+            {
+                entry["path"] = targetSrsPath;
+                entry["format"] = "binary";
+                rewritten++;
+            }
+        }
+
+        if (rewritten > 0)
+        {
+            AtomicFileHelper.WriteAllTextUtf8(runningConfigPath, root.ToJsonString(JsonDefaults.Indented));
+        }
+
+        return new RuleSetCompileResult(compiled, cached, rewritten, failed);
+    }
+
+    private string GetCompiledSrsPath(string sourceFullPath)
+    {
+        var stem = Path.GetFileNameWithoutExtension(sourceFullPath);
+        var rulesetsRoot = Path.GetFullPath(_rulesetsDirectory)
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var sourceDir = (Path.GetDirectoryName(sourceFullPath) ?? string.Empty)
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
+        if (string.Equals(sourceDir, rulesetsRoot, StringComparison.OrdinalIgnoreCase))
+        {
+            return Path.Combine(_compiledDirectory, stem + ".srs");
+        }
+
+        var pathHash = Convert.ToHexString(
+            SHA256.HashData(Encoding.UTF8.GetBytes(sourceFullPath.ToUpperInvariant())))[..8];
+        return Path.Combine(_compiledDirectory, $"{stem}-{pathHash}.srs");
+    }
+
+    private static bool IsCompiledCacheFresh(string sourcePath, string targetSrsPath)
+    {
+        try
+        {
+            if (!File.Exists(targetSrsPath))
+            {
+                return false;
+            }
+
+            var targetInfo = new FileInfo(targetSrsPath);
+            var sourceInfo = new FileInfo(sourcePath);
+            if (targetInfo.Length < 16 || targetInfo.LastWriteTimeUtc < sourceInfo.LastWriteTimeUtc)
+            {
+                return false;
+            }
+
+            var magic = new byte[3];
+            using var stream = File.OpenRead(targetSrsPath);
+            return stream.Read(magic, 0, 3) == 3
+                   && magic[0] == (byte)'S'
+                   && magic[1] == (byte)'R'
+                   && magic[2] == (byte)'S';
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    private static async Task<bool> CompileSingleRuleSetAsync(
+        string singBoxExecutablePath,
+        string sourcePath,
+        string targetSrsPath,
+        CancellationToken ct)
+    {
+        var tempPath = $"{targetSrsPath}.{Guid.NewGuid():N}.tmp";
+
+        try
+        {
+            var startInfo = new ProcessStartInfo
+            {
+                FileName = singBoxExecutablePath,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            startInfo.ArgumentList.Add("rule-set");
+            startInfo.ArgumentList.Add("compile");
+            startInfo.ArgumentList.Add(sourcePath);
+            startInfo.ArgumentList.Add("-o");
+            startInfo.ArgumentList.Add(tempPath);
+
+            using var process = Process.Start(startInfo);
+            if (process is null)
+            {
+                return false;
+            }
+
+            var stdoutTask = process.StandardOutput.ReadToEndAsync(ct);
+            var stderrTask = process.StandardError.ReadToEndAsync(ct);
+
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(15));
+
+            try
+            {
+                await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                try
+                {
+                    process.Kill(entireProcessTree: true);
+                }
+                catch (Exception)
+                {
+                    // 进程已退出
+                }
+
+                return false;
+            }
+
+            await Task.WhenAll(stdoutTask, stderrTask).ConfigureAwait(false);
+
+            if (process.ExitCode != 0 || !File.Exists(tempPath))
+            {
+                return false;
+            }
+
+            var compiledBytes = await File.ReadAllBytesAsync(tempPath, ct).ConfigureAwait(false);
+            if (!Validate(targetSrsPath, compiledBytes))
+            {
+                return false;
+            }
+
+            File.Move(tempPath, targetSrsPath, overwrite: true);
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+        finally
+        {
+            if (File.Exists(tempPath))
+            {
+                try
+                {
+                    File.Delete(tempPath);
+                }
+                catch (Exception)
+                {
+                    // 清理临时文件失败忽略
+                }
+            }
+        }
+    }
+
+    private static bool IsInsideCompiledCache(string path) =>
+        string.Equals(
+            Path.GetFileName(Path.GetDirectoryName(path)),
+            CompiledDirectoryName,
+            StringComparison.OrdinalIgnoreCase);
 }

@@ -16,8 +16,8 @@ public sealed partial class HomePage : Page
 
     public HomePage()
     {
-        // 缓存页面实例：来回切侧边栏不会重建，日志滚动位置与内核状态都不丢
-        NavigationCacheMode = NavigationCacheMode.Required;
+        // Enabled：日常切页命中 Frame 缓存不重建；进轻量模式清空 CacheSize 时允许真正释放视觉树
+        NavigationCacheMode = NavigationCacheMode.Enabled;
 
         InitializeComponent();
     }

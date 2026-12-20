@@ -24,6 +24,9 @@ public partial class ConnectionsViewModel : ObservableObject
     private readonly CancellationTokenSource _pollCts = new();
     private readonly ClashApiClientProvider _clashApi = new();
 
+    /// <summary>当前一次 /connections 拉取的取消源；进入轻量、停内核、关窗时取消在途请求。</summary>
+    private CancellationTokenSource? _refreshCts;
+
     /// <summary>唤醒信号：页面可见 / 内核恢复运行 / 取消暂停时把轮询循环叫醒。</summary>
     private readonly SemaphoreSlim _wakeup = new(0, 1);
 
@@ -106,6 +109,7 @@ public partial class ConnectionsViewModel : ObservableObject
     public void EnterLightweightMode()
     {
         _isInLightweightMode = true;
+        CancelRefresh();
         IsActive = false;
 
         _itemsById.Clear();
@@ -224,6 +228,8 @@ public partial class ConnectionsViewModel : ObservableObject
 
         if (!IsRunning)
         {
+            CancelRefresh();
+
             // 内核停了，连接表全部失效
             _itemsById.Clear();
             _prevSnapshot.Clear();
@@ -359,13 +365,33 @@ public partial class ConnectionsViewModel : ObservableObject
     /// <summary>窗口关闭时停止轮询并释放 HTTP 客户端。</summary>
     public void Stop()
     {
+        CancelRefresh();
         _pollCts.Cancel();
         _clashApi.Dispose();
     }
 
+    /// <summary>取消在途的连接快照拉取；CTS 由 RefreshAsync 的 using 负责释放。</summary>
+    private void CancelRefresh()
+    {
+        var cts = Interlocked.Exchange(ref _refreshCts, null);
+        if (cts is null)
+        {
+            return;
+        }
+
+        try
+        {
+            cts.Cancel();
+        }
+        catch (Exception)
+        {
+            // 请求可能刚好结束并释放了 CTS：忽略
+        }
+    }
+
     private async Task RefreshAsync()
     {
-        if (_isRefreshing)
+        if (_isRefreshing || _isInLightweightMode || !IsRunning)
         {
             return;
         }
@@ -377,17 +403,31 @@ public partial class ConnectionsViewModel : ObservableObject
         }
 
         _isRefreshing = true;
+
+        // 与轮询循环的 _pollCts 链接：关窗时一起取消；单次取消走 _refreshCts
+        using var refreshCts = CancellationTokenSource.CreateLinkedTokenSource(_pollCts.Token);
+        _ = Interlocked.Exchange(ref _refreshCts, refreshCts);
+        var ct = refreshCts.Token;
+
         try
         {
-            var snapshot = await api.GetConnectionsAsync();
+            var snapshot = await api.GetConnectionsAsync(ct);
+
+            // 请求在途期间可能已经进入轻量模式 / 停内核：旧快照不能再回写集合
+            if (ct.IsCancellationRequested || _isInLightweightMode || !IsRunning)
+            {
+                return;
+            }
+
             ApplySnapshot(snapshot);
         }
         catch (Exception)
         {
-            // 内核重启瞬间会 5xx / 连接被拒，静默跳过这一轮
+            // 内核重启瞬间会 5xx / 连接被拒，取消也会走这里，静默跳过这一轮
         }
         finally
         {
+            _ = Interlocked.CompareExchange(ref _refreshCts, null, refreshCts);
             _isRefreshing = false;
         }
     }

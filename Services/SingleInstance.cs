@@ -98,15 +98,22 @@ public static class SingleInstance
         // 否则目标进程的 SetForegroundWindow 会被系统拒绝（只闪任务栏）。
         AllowSetForegroundWindow(AsfwAny);
 
-        // 消息窗口是 HWND_MESSAGE 的子窗口，用 FindWindowEx 定位
-        var hwnd = FindWindowExW(HwndMessage, IntPtr.Zero, TrayWindowClassName, null);
+        // 托盘隐藏窗口是顶层窗口（parent = IntPtr.Zero，为了能收到 TaskbarCreated 广播），
+        // 所以优先在所有顶层窗口里按类名定位。
+        var hwnd = FindWindowExW(IntPtr.Zero, IntPtr.Zero, TrayWindowClassName, null);
+        if (hwnd == IntPtr.Zero)
+        {
+            // 兼容查找：仍挂在 HWND_MESSAGE 下的托盘消息窗口
+            hwnd = FindWindowExW(HwndMessage, IntPtr.Zero, TrayWindowClassName, null);
+        }
+
         if (hwnd != IntPtr.Zero)
         {
             PostMessageW(hwnd, WakeUpMessage, IntPtr.Zero, IntPtr.Zero);
             return;
         }
 
-        // 托盘没建起来时退化为广播
+        // 前两种精准查找都落空（托盘窗口还没建起来）时退化为广播
         PostMessageW(HwndBroadcast, WakeUpMessage, IntPtr.Zero, IntPtr.Zero);
     }
 

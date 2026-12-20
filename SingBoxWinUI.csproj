@@ -6,9 +6,9 @@
     <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
     <RootNamespace>SingBoxWinUI</RootNamespace>
     <!-- 客户端版本：Assembly.GetExecutingAssembly().GetName().Version 与 About 卡片读取此值 -->
-    <Version>1.1.2</Version>
-    <AssemblyVersion>1.1.2.0</AssemblyVersion>
-    <FileVersion>1.1.2.0</FileVersion>
+    <Version>1.1.3</Version>
+    <AssemblyVersion>1.1.3.0</AssemblyVersion>
+    <FileVersion>1.1.3.0</FileVersion>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <!-- 应用图标：同时用于 exe、任务栏、Alt+Tab -->
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
@@ -69,14 +69,16 @@
   <ItemGroup>
     <None Remove="Core\**" />
     <Content Include="Core\**"
-             Exclude="Core\app_settings.json;Core\running_config.json"
+             Exclude="Core\app_settings.json;Core\running_config.json;Core\sync_state.json;Core\android_settings.json"
              CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <!-- 规则集与 Core 平级：配置里 ../rulesets/xxx.json 相对工作目录（Core）解析 -->
   <ItemGroup>
     <None Remove="rulesets\**" />
-    <Content Include="rulesets\**" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="rulesets\**"
+             Exclude="rulesets\.pending\**;rulesets\.compiled\**"
+             CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

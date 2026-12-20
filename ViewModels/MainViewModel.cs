@@ -29,7 +29,7 @@ public partial class MainViewModel : ObservableObject
     private const int LogTrimChunk = 200;
 
     /// <summary>轻量模式下的日志上限：窗口不可见，留一小段尾巴足够事后追溯。</summary>
-    private const int LightweightLogLines = 100;
+    private const int LightweightLogLines = 50;
 
     /// <summary>进程退出后等输出管道收尾的时间，避免最后几行 FATAL 漏显。</summary>
     private const int CoreExitLogDrainMs = 120;
@@ -107,11 +107,14 @@ public partial class MainViewModel : ObservableObject
     /// <summary>仅供切换代理模式用的 Clash API 客户端（节点页有自己的一份）。</summary>
     private readonly ClashApiClientProvider _clashApi = new();
 
-    /// <summary>热重启互斥：同一时刻只允许一个重启流程。</summary>
-    private readonly SemaphoreSlim _restartGate = new(1, 1);
+    /// <summary>
+    /// 内核生命周期互斥：启动、停止、热重启与开关协调共用同一把串行门，
+    /// 同一时刻只允许一个内核生命周期操作。外层入口持锁后只调用无锁的 *InternalAsync。
+    /// </summary>
+    private readonly SemaphoreSlim _coreLifecycleGate = new(1, 1);
 
     /// <summary>
-    /// 内核"世代号"。每成功拉起一次 +1，用来丢弃上一代进程迟到的 Exited 事件——
+    /// 内核"世代号"。每次拉起内核前 +1，用来丢弃上一代进程迟到的 Exited 事件——
     /// 热重启时旧进程的退出回调可能在新内核已经起来之后才跑到，
     /// 不认世代号就会把刚起来的内核状态又按回"未运行"。
     /// </summary>
@@ -132,7 +135,7 @@ public partial class MainViewModel : ObservableObject
     /// <summary>流量/内存长连接的取消源。</summary>
     private CancellationTokenSource? _telemetryCts;
 
-    private bool _isShutdown;
+    private volatile bool _isShutdown;
 
     /// <summary>
     /// 被动回写 UI 状态（进程退出、启动失败）时置位，屏蔽 OnIsRunningChanged 里的二次启停，防止死循环重入。
@@ -140,7 +143,7 @@ public partial class MainViewModel : ObservableObject
     private bool _isUpdatingFromProcess;
 
     /// <summary>用户主动停止中，期间进程退出属于预期，不再重复打“内核退出”日志。</summary>
-    private bool _isStopping;
+    private volatile bool _isStopping;
 
     /// <summary>程序内部回滚 TUN 开关时置位，屏蔽 OnIsTunEnabledChanged 的二次联动。</summary>
     private bool _isUpdatingTunFromCode;
@@ -149,20 +152,17 @@ public partial class MainViewModel : ObservableObject
     private bool _isUpdatingProxyFromCode;
 
     /// <summary>热重启中：旧进程退出属于预期，不要把 IsRunning 被动置回 false。</summary>
-    private bool _isRestarting;
+    private volatile bool _isRestarting;
 
     /// <summary>
     /// 后台轻量模式中。期间内核输出只进缓冲队列（上限 100 行）、不唤醒日志泵，
     /// 避免每来一行就构造 LogEntry（内含 Brush 引用）并触发 UI 集合通知，
     /// 把刚被 EmptyWorkingSet 换出的页立刻缺页拉回来。
     /// </summary>
-    private bool _isInLightweightMode;
+    private volatile bool _isInLightweightMode;
 
     /// <summary>构造完成前不响应属性联动（避免初始值触发日志/回滚）。</summary>
     private bool _isReady;
-
-    /// <summary>两个驱动开关的协调锁：连点排队，每次读最新状态做幂等决策。</summary>
-    private readonly SemaphoreSlim _switchGate = new(1, 1);
 
     /// <summary>当前内核运行配置实际使用的 TUN 值，用于判断是否需要热重启。</summary>
     private bool _appliedTunEnabled;
@@ -820,15 +820,15 @@ public partial class MainViewModel : ObservableObject
     /// 因此连点会自然合并到最终状态；不设 IsBusy，热重启期间开关保持可点。
     ///
     /// 5 个分支：
-    ///   ① 全关 -> 开系统代理：冷启动 StartCoreAsync（成功后自动挂代理）
+    ///   ① 全关 -> 开系统代理：冷启动内核（成功后自动挂代理）
     ///   ② 全关 -> 开 TUN：非管理员落盘 + UAC 提权 / 取消则回滚；管理员直接冷启动
-    ///   ③ 运行中切 TUN：至少一开，热重启 RestartCoreAsync 注入或移除 TUN 入站
+    ///   ③ 运行中切 TUN：至少一开，热重启内核注入或移除 TUN 入站
     ///   ④ 运行中只切系统代理：mixed 端口已就绪，Apply / Clear 秒级生效，不重启
-    ///   ⑤ 两个全关：StopCoreAsync 停内核并清理系统代理 / 卸载 TUN
+    ///   ⑤ 两个全关：停内核并清理系统代理 / 卸载 TUN
     /// </summary>
     private async Task ReconcileSwitchesAsync()
     {
-        await _switchGate.WaitAsync();
+        await _coreLifecycleGate.WaitAsync();
         try
         {
             if (_isShutdown)
@@ -882,7 +882,7 @@ public partial class MainViewModel : ObservableObject
 
                 if (IsRunning || _service.IsRunning)
                 {
-                    await StopCoreAsync();
+                    await StopCoreInternalAsync();
                 }
 
                 _settings.Current.LastCoreRunning = false;
@@ -900,7 +900,7 @@ public partial class MainViewModel : ObservableObject
 
                 // 用守卫置位：屏蔽 OnIsRunningChanged 里的 HandleToggleAsync，避免重复启动
                 SetRunningFromProcess(true);
-                await StartCoreAsync();
+                await StartCoreInternalAsync();
                 // 启动失败由 Fail() 回滚两个开关（边界 A）
                 return;
             }
@@ -908,7 +908,7 @@ public partial class MainViewModel : ObservableObject
             // ③ 运行中 TUN 组合变化：重建运行配置，热重启
             if (tun != _appliedTunEnabled)
             {
-                await RestartCoreAsync("[状态] 正在切换 TUN 模式并重启内核...");
+                await RestartCoreInternalAsync("[状态] 正在切换 TUN 模式并重启内核...");
                 return;
             }
 
@@ -928,7 +928,7 @@ public partial class MainViewModel : ObservableObject
         }
         finally
         {
-            _switchGate.Release();
+            _coreLifecycleGate.Release();
         }
     }
 
@@ -969,7 +969,7 @@ public partial class MainViewModel : ObservableObject
             return;
         }
 
-        StartClashModeSync(_runEpoch, syncFromStartup: false);
+        StartClashModeSync(Volatile.Read(ref _runEpoch), syncFromStartup: false);
     }
 
     /// <summary>托盘菜单用：切换系统代理偏好。</summary>
@@ -1107,7 +1107,7 @@ public partial class MainViewModel : ObservableObject
 
         for (var attempt = 0; attempt < maxAttempts; attempt++)
         {
-            if (ct.IsCancellationRequested || _isShutdown || expectedEpoch != _runEpoch || !_service.IsRunning)
+            if (ct.IsCancellationRequested || _isShutdown || expectedEpoch != Volatile.Read(ref _runEpoch) || !_service.IsRunning)
             {
                 return;
             }
@@ -1117,7 +1117,7 @@ public partial class MainViewModel : ObservableObject
                 if (syncFromStartup)
                 {
                     var actualMode = await api.GetClashModeAsync(ct);
-                    if (ct.IsCancellationRequested || expectedEpoch != _runEpoch)
+                    if (ct.IsCancellationRequested || expectedEpoch != Volatile.Read(ref _runEpoch))
                     {
                         return;
                     }
@@ -1216,28 +1216,18 @@ public partial class MainViewModel : ObservableObject
                     return;
                 }
 
-                var pid = _service.ProcessId;
-                if (pid is null)
+                if (!_service.TryGetWorkingSetBytes(out var workingSet))
                 {
                     continue;
                 }
 
-                try
+                _dispatcher.TryEnqueue(() =>
                 {
-                    using var process = System.Diagnostics.Process.GetProcessById(pid.Value);
-                    var workingSet = process.WorkingSet64;
-                    _dispatcher.TryEnqueue(() =>
+                    if (!ct.IsCancellationRequested)
                     {
-                        if (!ct.IsCancellationRequested)
-                        {
-                            MemoryUsageText = FormatHelper.FormatBytes(workingSet);
-                        }
-                    });
-                }
-                catch (Exception)
-                {
-                    // 进程刚好退出，下一轮再取
-                }
+                        MemoryUsageText = FormatHelper.FormatBytes(workingSet);
+                    }
+                });
             }
         }, ct);
     }
@@ -1532,19 +1522,35 @@ public partial class MainViewModel : ObservableObject
     {
         // 热重启有 6 个入口（TUN 开关 / 切换订阅 / 订阅后台更新 / IPv6 / Mixin 保存 / 备份恢复）。
         // 不加锁会互相踩：后一个 StopAsync 掉前一个刚启动的进程，甚至同时拉起两个内核。
-        if (!await _restartGate.WaitAsync(0))
+        if (!await _coreLifecycleGate.WaitAsync(0))
         {
-            AppendLog("[提示] 正在重启内核，已忽略重复的重启请求。");
+            AppendLog("[提示] 正在执行内核操作，已忽略重复的重启请求。");
             return;
         }
 
+        try
+        {
+            await RestartCoreInternalAsync(statusMessage);
+        }
+        finally
+        {
+            _coreLifecycleGate.Release();
+        }
+    }
+
+    /// <summary>
+    /// 热重启的内部实现。调用方必须已持有 <see cref="_coreLifecycleGate"/>，本方法不申请也不释放锁。
+    /// </summary>
+    private async Task RestartCoreInternalAsync(string statusMessage)
+    {
         CancelClashModeSync();
         _lastAppliedMode = null;
         StopTelemetry();
         _isRestarting = true;
+        RuntimeEventLog.KernelRestartStarted(KernelProcessId);
 
         // 注意：这里刻意不置 IsBusy。IsBusy 会让「系统代理 / TUN」开关在重启的
-        // 两三秒里变成灰显禁用，用户看到的就是"拨一下闪一下"。防连点靠 _restartGate。
+        // 两三秒里变成灰显禁用，用户看到的就是"拨一下闪一下"。防连点靠 _coreLifecycleGate。
         try
         {
             AppendLog(statusMessage);
@@ -1561,8 +1567,19 @@ public partial class MainViewModel : ObservableObject
                 _isStopping = false;
             }
 
-            // ② 重新生成配置 → ③ 校验 → ④ 启动（都在 StartCoreAsync 里）
-            await StartCoreAsync();
+            // 停旧内核期间用户可能已关掉代理与 TUN，或程序正在退出：
+            // 此时绝不能再把新内核拉起来（否则会出现"开关全关但内核仍在跑"）。
+            if (_isShutdown || (!IsSystemProxyEnabled && !IsTunEnabled))
+            {
+                AppendLog("[状态] 重启期间代理与 TUN 均已关闭，已中止拉起新内核。");
+                ClearSystemProxy();
+                _appliedTunEnabled = false;
+                SetRunningFromProcess(false);
+                return;
+            }
+
+            // ② 重新生成配置 → ③ 校验 → ④ 启动（都在 StartCoreInternalAsync 里）
+            await StartCoreInternalAsync();
 
             if (_service.IsRunning)
             {
@@ -1581,8 +1598,8 @@ public partial class MainViewModel : ObservableObject
         }
         finally
         {
+            RuntimeEventLog.KernelRestartFinished(_service.IsRunning, _service.ProcessId);
             _isRestarting = false;
-            _restartGate.Release();
         }
     }
 
@@ -1691,6 +1708,7 @@ public partial class MainViewModel : ObservableObject
         }
 
         _isShutdown = true;
+        RuntimeEventLog.AppExitStarted();
 
         FlushPendingLogs();
 
@@ -1713,6 +1731,8 @@ public partial class MainViewModel : ObservableObject
         _logPumpCts.Cancel();
 
         _clashApi.Dispose();
+        _settings.Flush();
+        RuntimeEventLog.AppExitFinished();
     }
 
     /// <summary>内核启动成功后触发，供节点策略页自动拉取。</summary>
@@ -1727,6 +1747,14 @@ public partial class MainViewModel : ObservableObject
     /// <summary>追加一条日志；level 为 null 时按正文关键词自动推断。</summary>
     public void AppendLog(string message, AppLogLevel? level = null)
     {
+        // Logs 是绑定到界面的 ObservableCollection：后台线程（如启动更新检查、规则集任务）
+        // 不能直接改它，统一安全派发回 UI 线程；调度器已关闭时直接丢弃这一行。
+        if (!_dispatcher.HasThreadAccess)
+        {
+            _dispatcher.TryEnqueue(() => AppendLog(message, level));
+            return;
+        }
+
         Logs.Add(new LogEntry(message, level));
         TrimLogsIfNeeded();
     }
@@ -1885,13 +1913,21 @@ public partial class MainViewModel : ObservableObject
         IsBusy = true;
         try
         {
-            if (start)
+            await _coreLifecycleGate.WaitAsync();
+            try
             {
-                await StartCoreAsync();
+                if (start)
+                {
+                    await StartCoreInternalAsync();
+                }
+                else
+                {
+                    await StopCoreInternalAsync();
+                }
             }
-            else
+            finally
             {
-                await StopCoreAsync();
+                _coreLifecycleGate.Release();
             }
         }
         catch (Exception ex)
@@ -1907,10 +1943,27 @@ public partial class MainViewModel : ObservableObject
     }
 
     /// <summary>
-    /// 启动内核。外层统一兜底：任何未预料的异常（进程拉起失败、被安全软件拦截、
-    /// 校验超时）都必须落回 <see cref="Fail"/>，否则 IsRunning 会卡在 true。
+    /// 启动内核的外层入口：串行等待内核生命周期锁，再交给内部无锁实现。
     /// </summary>
     public async Task StartCoreAsync()
+    {
+        await _coreLifecycleGate.WaitAsync();
+        try
+        {
+            await StartCoreInternalAsync();
+        }
+        finally
+        {
+            _coreLifecycleGate.Release();
+        }
+    }
+
+    /// <summary>
+    /// 启动内核的内部实现。调用方必须已持有 <see cref="_coreLifecycleGate"/>，本方法不申请也不释放锁。
+    /// 外层统一兜底：任何未预料的异常（进程拉起失败、被安全软件拦截、
+    /// 校验超时）都必须落回 <see cref="Fail"/>，否则 IsRunning 会卡在 true。
+    /// </summary>
+    private async Task StartCoreInternalAsync()
     {
         try
         {
@@ -1969,6 +2022,12 @@ public partial class MainViewModel : ObservableObject
         RuntimeConfigResult runtime;
         try
         {
+            // 在 UI 线程一次性取完全部输入快照，随后把耗时的配置加工整段放到线程池：
+            // LastSelectedNodes 是节点页会在 UI 线程改写的可变字典，必须复制后再跨线程使用。
+            var configPath = ConfigPath;
+            var selectedNodes = new Dictionary<string, string>(
+                _settings.Current.LastSelectedNodes,
+                StringComparer.Ordinal);
             var options = new RuntimeConfigOptions(
                 _service.CoreDirectory,
                 _service.RulesetsDirectory,
@@ -1983,9 +2042,9 @@ public partial class MainViewModel : ObservableObject
                 _settings.Current.EnableIpv6,
                 _settings.Current.EnablePreMixin,
                 _settings.Current.EnablePostMixin,
-                _settings.Current.LastSelectedNodes);
+                selectedNodes);
 
-            runtime = RuntimeConfigBuilder.Build(ConfigPath, options);
+            runtime = await Task.Run(() => RuntimeConfigBuilder.Build(configPath, options));
         }
         catch (Exception ex)
         {
@@ -2007,7 +2066,7 @@ public partial class MainViewModel : ObservableObject
         AppendLog($"运行配置：{runtime.Path}");
 
         // 启动前置 0：把内核运行期间下载好的待更新规则集换上（此刻内核确实没在跑）
-        ApplyPendingRuleSets();
+        await ApplyPendingRuleSetsAsync();
 
         // 启动前置 1：running_config 引用了但本地没有的规则集，先补齐（含空骨架兜底）
         await EnsureRuleSetsReadyAsync(runtime.Path);
@@ -2016,7 +2075,10 @@ public partial class MainViewModel : ObservableObject
         // 交给内核自己下的话，启动瞬间代理链还没就绪，必然 FATAL。
         await LocalizeRemoteRuleSetsAsync(runtime.Path);
 
-        // 启动前置 2：先让内核自己校验运行配置，避免带病启动后再回滚
+        // 启动前置 3：把本地 .json 规则集透明编译缓存为二进制 .srs，显著降低 sing-box 内核内存与启动耗时
+        await OptimizeLocalRuleSetsToBinaryAsync(runtime.Path);
+
+        // 启动前置 4：先让内核自己校验运行配置，避免带病启动后再回滚
         AppendLog($"校验配置：\"{_service.ExecutablePath}\" check -c \"{runtime.Path}\"");
         var check = await _service.CheckConfigAsync(runtime.Path);
         if (!check.Success)
@@ -2043,10 +2105,15 @@ public partial class MainViewModel : ObservableObject
         // 启动前置 3：清掉上次 App 被强杀后留下的孤儿内核。
         // 孤儿会一直持有 Core\cache.db 的排他锁，不清掉新内核必定
         // "initialize cache-file: timeout" 退出 1（常见于任务管理器结束进程、关机中断）。
-        var strays = _service.KillStrayInstances();
+        var strays = await Task.Run(() => _service.KillStrayInstances());
         if (strays.Killed > 0)
         {
             AppendLog($"[提示] 发现 {strays.Killed} 个上次未退出的残留内核进程，已结束并释放 cache.db。");
+        }
+
+        if (strays.TimedOut > 0)
+        {
+            AppendLog($"[警告] 有 {strays.TimedOut} 个残留内核进程强杀后超时未退出，可能仍占用 cache.db 或端口；若启动失败请在任务管理器里手动结束 sing-box.exe。");
         }
 
         if (strays.Denied > 0)
@@ -2055,23 +2122,31 @@ public partial class MainViewModel : ObservableObject
                 + "请以管理员身份重启本程序，或在任务管理器里手动结束 sing-box.exe。");
         }
 
+        // 配置生成、规则集替换与残留清理期间程序可能已开始退出：绝不再拉起新内核
+        if (_isShutdown)
+        {
+            return;
+        }
+
         ResetCoreOutputTail();
+
+        // 新一代内核的世代号必须在 Start() 之前推进：Start() 返回前新内核可能已秒退并触发 Exited，
+        // 若此时 epoch 还是旧值，OnCoreExited 捕获的退出会被当成上一代迟到事件而丢弃，界面将永远停在"运行中"。
+        var startingEpoch = Interlocked.Increment(ref _runEpoch);
 
         if (!_service.Start(runtime.Path))
         {
+            RuntimeEventLog.KernelStartFailed();
             Fail("内核进程启动失败。");
             return;
         }
 
         AppendLog("内核已启动。");
 
-        // 新一代内核诞生：之前那代的 Exited 事件全部作废
-        _runEpoch++;
-
         // sing-box 启用 cache_file 时会从 cache.db 恢复上次的模式并忽略 default_mode，
         // 不能假定启动后即处于 ClashMode，必须在 Clash API 就绪后核对并按需同步。
         _lastAppliedMode = null;
-        StartClashModeSync(_runEpoch, syncFromStartup: true);
+        StartClashModeSync(startingEpoch, syncFromStartup: true);
 
         _settings.Current.LastCoreRunning = true;
         _settings.Save();
@@ -2103,7 +2178,7 @@ public partial class MainViewModel : ObservableObject
         }
 
         // 期间用户点了停止 / 又触发了别的重启 / 新一代内核已经起来了：放弃这次重试
-        if (_isStopping || _isRestarting || IsRunning || epoch != _runEpoch)
+        if (_isStopping || _isRestarting || IsRunning || epoch != Volatile.Read(ref _runEpoch))
         {
             return;
         }
@@ -2113,7 +2188,24 @@ public partial class MainViewModel : ObservableObject
         await StartCoreAsync();
     }
 
+    /// <summary>停止内核的外层入口：串行等待内核生命周期锁，再交给内部无锁实现。</summary>
     public async Task StopCoreAsync()
+    {
+        await _coreLifecycleGate.WaitAsync();
+        try
+        {
+            await StopCoreInternalAsync();
+        }
+        finally
+        {
+            _coreLifecycleGate.Release();
+        }
+    }
+
+    /// <summary>
+    /// 停止内核的内部实现。调用方必须已持有 <see cref="_coreLifecycleGate"/>，本方法不申请也不释放锁。
+    /// </summary>
+    private async Task StopCoreInternalAsync()
     {
         _isStopping = true;
         try
@@ -2129,7 +2221,9 @@ public partial class MainViewModel : ObservableObject
 
             AppendLog("正在停止内核（发送中断信号）…");
 
+            var stoppingKernelPid = KernelProcessId;
             var outcome = await _service.StopAsync();
+            RuntimeEventLog.KernelStopped(stoppingKernelPid, outcome);
 
             // 停内核期间的最后几行（含 Ctrl+C 触发的清理日志）也要立刻可见
             FlushPendingLogs();
@@ -2180,12 +2274,47 @@ public partial class MainViewModel : ObservableObject
     }
 
     /// <summary>
+    /// 将运行配置中引用的本地 .json 规则集透明编译缓存为二进制 .srs，
+    /// 只改写 running_config.json，原配置与规则集文件保持不变。
+    /// </summary>
+    private async Task OptimizeLocalRuleSetsToBinaryAsync(string runningConfigPath)
+    {
+        if (RuleSetService is null)
+        {
+            return;
+        }
+
+        RuleSetCompileResult result;
+        try
+        {
+            result = await RuleSetService.CompileLocalRuleSetsToBinaryAsync(
+                runningConfigPath,
+                _service.ExecutablePath);
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"[提示] 二进制规则集优化失败，已回退原 JSON：{ex.Message}");
+            return;
+        }
+
+        if (result.Rewritten > 0)
+        {
+            var detail = result.Compiled > 0
+                ? $"新编译 {result.Compiled} 个，命中缓存 {result.Cached} 个"
+                : $"全部命中缓存 {result.Cached} 个";
+            var fallback = result.Failed > 0 ? $"，{result.Failed} 个回退 JSON" : string.Empty;
+            AppendLog($"[规则集] 已启用二进制 .srs 加载（{result.Rewritten} 个：{detail}{fallback}）");
+        }
+    }
+
+    /// <summary>
     /// 替换掉上次内核运行期间下载好的待更新规则集。
     /// 放在 check 之前：check 读的是磁盘上的真实文件，晚一步就会被旧内容骗过去。
     /// </summary>
-    private void ApplyPendingRuleSets()
+    private async Task ApplyPendingRuleSetsAsync()
     {
-        if (RuleSetService is null)
+        var ruleSetService = RuleSetService;
+        if (ruleSetService is null)
         {
             return;
         }
@@ -2193,7 +2322,8 @@ public partial class MainViewModel : ObservableObject
         int applied;
         try
         {
-            applied = RuleSetService.ApplyPendingRuleSets();
+            // 校验 / 搬移规则集文件是同步磁盘 IO，放到线程池执行，返回时由 await 自动回到 UI 线程
+            applied = await Task.Run(() => ruleSetService.ApplyPendingRuleSets());
         }
         catch (Exception ex)
         {
@@ -2345,6 +2475,18 @@ public partial class MainViewModel : ObservableObject
         }
     }
 
+    /// <summary>尾部输出里是否出现了监听端口被占用的特征（Windows / Unix 两种报错措辞）。</summary>
+    private bool CoreOutputMentionsPortInUse()
+    {
+        lock (_coreOutputTailGate)
+        {
+            return _coreOutputTail.Any(line =>
+                line.Contains("bind:", StringComparison.OrdinalIgnoreCase)
+                && (line.Contains("Only one usage of each socket address", StringComparison.OrdinalIgnoreCase)
+                    || line.Contains("address already in use", StringComparison.OrdinalIgnoreCase)));
+        }
+    }
+
     private void ResetCoreOutputTail()
     {
         lock (_coreOutputTailGate)
@@ -2359,7 +2501,7 @@ public partial class MainViewModel : ObservableObject
         // 排空日志要等 120ms，那时 _isStopping 可能已被 StopCoreAsync 复位，
         // 再判断就会把用户主动停止误报成"[内核退出]"。
         var expected = _isStopping || _isRestarting;
-        var epoch = _runEpoch;
+        var epoch = Volatile.Read(ref _runEpoch);
         _dispatcher.TryEnqueue(() => _ = HandleCoreExitedAsync(exitCode, expected, epoch));
     }
 
@@ -2386,6 +2528,11 @@ public partial class MainViewModel : ObservableObject
             // 非用户触发（崩溃 / 配置错误 / 异常退出），补一条日志再被动回写状态
             AppendLog($"[内核退出] 退出码 {exitCode}");
 
+            if (exitCode != 0 && CoreOutputMentionsPortInUse())
+            {
+                AppendLog($"[提示] 检测到内核监听端口被占用（Clash API：{ClashController}，本地代理端口：{_mixedPort}），请检查是否有其他程序或残留 sing-box 占用端口，或修改配置端口后重试。");
+            }
+
             // cache.db 被别的进程锁住时，内核 1 秒内拿不到 flock 就退出 1。
             // 前面已经清过孤儿进程，这里再兜一次：延迟 1.5 秒（给上一个进程真正释放句柄）后自动重试。
             if (exitCode == 1
@@ -2397,6 +2544,8 @@ public partial class MainViewModel : ObservableObject
                 _ = RetryStartAfterCacheLockAsync(epoch);
                 willRetry = true;
             }
+
+            RuntimeEventLog.KernelUnexpectedExit(exitCode, willRetry);
         }
 
         // 热重启期间旧进程退出是预期，IsRunning 由重启流程自己收尾
@@ -2407,7 +2556,7 @@ public partial class MainViewModel : ObservableObject
 
         // 世代号变了说明新内核已经起来了，这条是上一代迟到的退出通知：
         // 绝不能再去摘系统代理或把 IsRunning 按回 false。
-        if (epoch != _runEpoch)
+        if (epoch != Volatile.Read(ref _runEpoch))
         {
             return;
         }

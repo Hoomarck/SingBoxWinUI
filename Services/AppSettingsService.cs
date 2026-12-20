@@ -1,6 +1,5 @@
 using System.Text.Json.Serialization;
 using System.IO;
-using System.Text;
 using System.Text.Json;
 using SingBoxWinUI.Helpers;
 
@@ -157,6 +156,9 @@ public sealed class AppSettingsService
     /// <summary>防抖计时器：WebDAV 地址 / 密码 / 测速地址这类文本逐字符输入时用。</summary>
     private Timer? _saveTimer;
 
+    /// <summary>是否存在尚未落盘的防抖改动。Flush 据此决定要不要同步补写一次。</summary>
+    private bool _hasPendingDebouncedSave;
+
     public AppSettingsService(string coreDirectory)
     {
         _path = Path.Combine(coreDirectory, "app_settings.json");
@@ -201,14 +203,27 @@ public sealed class AppSettingsService
     /// </summary>
     public void SaveDebounced()
     {
-        var timer = _saveTimer;
-        if (timer is null)
+        lock (_saveGate)
         {
-            _saveTimer = new Timer(_ => Save(), null, SaveDebounceMs, Timeout.Infinite);
-            return;
-        }
+            _hasPendingDebouncedSave = true;
 
-        timer.Change(SaveDebounceMs, Timeout.Infinite);
+            try
+            {
+                if (_saveTimer is null)
+                {
+                    _saveTimer = new Timer(_ => Save(), null, SaveDebounceMs, Timeout.Infinite);
+                }
+                else
+                {
+                    _saveTimer.Change(SaveDebounceMs, Timeout.Infinite);
+                }
+            }
+            catch (ObjectDisposedException)
+            {
+                // 兜底：计时器若已被释放，重建一个继续防抖，而不是把这次改动丢掉。
+                _saveTimer = new Timer(_ => Save(), null, SaveDebounceMs, Timeout.Infinite);
+            }
+        }
     }
 
     public void Save()
@@ -216,23 +231,44 @@ public sealed class AppSettingsService
         // 防抖回调在线程池上跑，可能和 UI 线程的显式 Save 撞车，这里串行化
         lock (_saveGate)
         {
-            try
-            {
-                var directory = Path.GetDirectoryName(_path);
-                if (!string.IsNullOrEmpty(directory))
-                {
-                    Directory.CreateDirectory(directory);
-                }
+            SaveCore();
+        }
+    }
 
-                File.WriteAllText(
-                    _path,
-                    JsonSerializer.Serialize(Current, JsonDefaults.Indented),
-                    new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-            }
-            catch (Exception)
+    /// <summary>
+    /// 退出前同步补写：停掉并释放防抖计时器；若有尚未落盘的防抖改动，立即在当前线程写完再返回。
+    /// 由退出流程在进程结束前调用（可在 UI 线程调用）。
+    /// </summary>
+    public void Flush()
+    {
+        lock (_saveGate)
+        {
+            // Dispose 只释放计时器，不等待正在执行的回调：回调里的 Save() 同样要拿 _saveGate，
+            // 若在这里等回调结束会自锁；已经排队的回调会在锁释放后进入 Save()，写出同一份最新状态。
+            _saveTimer?.Dispose();
+            _saveTimer = null;
+
+            if (_hasPendingDebouncedSave)
             {
-                // 只读目录等场景，静默失败
+                // 已持有 _saveGate，直接复用落盘核心同步补写；成功后由核心清零标记。
+                SaveCore();
             }
+        }
+    }
+
+    /// <summary>调用方必须持有 _saveGate。原子写入设置，成功后清除防抖挂起标记。</summary>
+    private void SaveCore()
+    {
+        try
+        {
+            AtomicFileHelper.WriteAllTextUtf8(_path, JsonSerializer.Serialize(Current, JsonDefaults.Indented));
+
+            // 只有真正写成功才清零：写失败（如目录只读）时保留标记，Flush 还会再尝试一次。
+            _hasPendingDebouncedSave = false;
+        }
+        catch (Exception)
+        {
+            // 只读目录等场景，静默失败
         }
     }
 }

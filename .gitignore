@@ -23,6 +23,8 @@ Core/sing-box.exe
 rulesets/*.json
 rulesets/.pending/
 rulesets/.pending/**
+rulesets/.compiled/
+rulesets/.compiled/**
 _rulesets_backup/
 
 # --- 3. 构建与发布产物 ------------------------------------------------------

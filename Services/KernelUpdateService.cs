@@ -88,8 +88,32 @@ public sealed class KernelUpdateService
                 return null;
             }
 
-            var output = await process.StandardOutput.ReadToEndAsync(timeout.Token);
-            await process.WaitForExitAsync(timeout.Token);
+            // stdout / stderr 两路管道必须同时开始读取：只读 stdout 时，
+            // 子进程一旦写满 stderr 缓冲区就会阻塞在写端，WaitForExitAsync 随之死锁。
+            var stdoutTask = process.StandardOutput.ReadToEndAsync(timeout.Token);
+            var stderrTask = process.StandardError.ReadToEndAsync(timeout.Token);
+
+            string output;
+            try
+            {
+                await process.WaitForExitAsync(timeout.Token);
+                output = await stdoutTask;
+                await stderrTask;
+            }
+            catch (OperationCanceledException)
+            {
+                // 超时或外部取消：先强杀整棵进程树，再把两路读取任务收干净
+                TryKillProcess(process);
+                await DrainProcessOutputAsync(stdoutTask, stderrTask);
+                return null;
+            }
+            catch (Exception)
+            {
+                // 读取异常同样不能留下挂起的子进程或未观察的读取任务
+                TryKillProcess(process);
+                await DrainProcessOutputAsync(stdoutTask, stderrTask);
+                return null;
+            }
 
             if (process.ExitCode != 0)
             {
@@ -207,7 +231,8 @@ public sealed class KernelUpdateService
             await DownloadWithFallbackAsync(release, mixedPort, progress, ct);
 
             progress?.Report(new KernelUpdateProgress(KernelUpdateStage.Extracting, 100));
-            ExtractCoreBinary();
+            // 解压是同步 CPU / 磁盘操作，放到线程池执行避免阻塞 UI 线程
+            await Task.Run(ExtractCoreBinary, ct);
 
             progress?.Report(new KernelUpdateProgress(KernelUpdateStage.Validating, 100));
             if (!await ValidateNewBinaryAsync(ct))
@@ -224,8 +249,35 @@ public sealed class KernelUpdateService
             }
 
             progress?.Report(new KernelUpdateProgress(KernelUpdateStage.Swapping, 100));
-            File.Move(ExePath, BackupPath, overwrite: true);
-            File.Move(NewExePath, ExePath, overwrite: true);
+            // no-core 首次安装时 ExePath 不存在，不能盲目备份，否则 File.Move 直接抛错
+            var hadExisting = File.Exists(ExePath);
+            if (hadExisting)
+            {
+                File.Move(ExePath, BackupPath, overwrite: true);
+            }
+
+            try
+            {
+                File.Move(NewExePath, ExePath, overwrite: true);
+            }
+            catch (Exception)
+            {
+                // 替换失败：旧内核已被挪到 .bak，立即尝试还原，随后始终重抛原始异常
+                if (hadExisting && File.Exists(BackupPath))
+                {
+                    try
+                    {
+                        File.Move(BackupPath, ExePath, overwrite: true);
+                    }
+                    catch (Exception)
+                    {
+                        // 还原也失败时保留原始异常，旧内核仍留在 BackupPath
+                    }
+                }
+
+                throw;
+            }
+
             File.Delete(ZipPath);
 
             if (!wasRunning)
@@ -241,7 +293,7 @@ public sealed class KernelUpdateService
             if (!App.Main.IsRunning || !App.Main.IsKernelProcessAlive)
             {
                 progress?.Report(new KernelUpdateProgress(KernelUpdateStage.RollingBack, 100));
-                await RollbackAsync(ct);
+                await RollbackAsync();
                 throw new InvalidOperationException("restart-failed");
             }
 
@@ -359,10 +411,33 @@ public sealed class KernelUpdateService
                 return false;
             }
 
-            var output = await process.StandardOutput.ReadToEndAsync(timeout.Token);
-            await process.WaitForExitAsync(timeout.Token);
+            // stdout / stderr 两路管道必须同时开始读取：只读 stdout 时，
+            // 子进程一旦写满 stderr 缓冲区就会阻塞在写端，WaitForExitAsync 随之死锁。
+            var stdoutTask = process.StandardOutput.ReadToEndAsync(timeout.Token);
+            var stderrTask = process.StandardError.ReadToEndAsync(timeout.Token);
 
-            return process.ExitCode == 0 && VersionPattern.IsMatch(output);
+            try
+            {
+                await process.WaitForExitAsync(timeout.Token);
+                var output = await stdoutTask;
+                await stderrTask;
+
+                return process.ExitCode == 0 && VersionPattern.IsMatch(output);
+            }
+            catch (OperationCanceledException)
+            {
+                // 超时或外部取消：先强杀整棵进程树，再把两路读取任务收干净
+                TryKillProcess(process);
+                await DrainProcessOutputAsync(stdoutTask, stderrTask);
+                return false;
+            }
+            catch (Exception)
+            {
+                // 读取异常同样不能留下挂起的子进程或未观察的读取任务
+                TryKillProcess(process);
+                await DrainProcessOutputAsync(stdoutTask, stderrTask);
+                return false;
+            }
         }
         catch (Exception)
         {
@@ -378,18 +453,51 @@ public sealed class KernelUpdateService
         }
     }
 
-    private static async Task RollbackAsync(CancellationToken ct)
+    /// <summary>
+    /// 还原旧内核并重新拉起。回滚刻意不接收外部 CancellationToken：
+    /// 即使更新已被取消，也要等旧进程退干净并还原 .bak，不能半途而废。
+    /// </summary>
+    private static async Task RollbackAsync()
     {
         if (App.Main.IsRunning)
         {
             await App.Main.StopCoreAsync();
-            await WaitForKernelExitAsync(ct);
+            await WaitForKernelExitAsync(CancellationToken.None);
         }
 
         if (File.Exists(BackupPath))
         {
             File.Move(BackupPath, ExePath, overwrite: true);
             await App.Main.StartCoreAsync();
+        }
+    }
+
+    /// <summary>强杀子进程及其整棵进程树；进程已退出时静默忽略。</summary>
+    private static void TryKillProcess(Process process)
+    {
+        try
+        {
+            process.Kill(entireProcessTree: true);
+        }
+        catch (Exception)
+        {
+            // 进程已退出或句柄已失效，忽略
+        }
+    }
+
+    /// <summary>
+    /// 收掉 stdout / stderr 两路读取任务：取消、管道断开都忽略，但必须观察异常，
+    /// 避免留下 UnobservedTaskException；最多等待 2 秒。
+    /// </summary>
+    private static async Task DrainProcessOutputAsync(Task<string> stdoutTask, Task<string> stderrTask)
+    {
+        try
+        {
+            await Task.WhenAll(stdoutTask, stderrTask).WaitAsync(TimeSpan.FromSeconds(2));
+        }
+        catch (Exception)
+        {
+            // 管道已断开 / 读取被取消，忽略
         }
     }
 
