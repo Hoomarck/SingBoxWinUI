@@ -52,8 +52,10 @@
 | 带核心（首次使用） | `SingBoxWinUI-Setup-v{版本}-win-x64-with-core.exe` | `SingBoxWinUI-v{版本}-win-x64-with-core.7z` |
 | 不带核心（升级用） | `SingBoxWinUI-Setup-v{版本}-win-x64-no-core.exe` | `SingBoxWinUI-v{版本}-win-x64-no-core.7z` |
 
-每个文件均附带 `.sha256` 校验文件。`no-core` 版本覆盖安装不会动已有配置。
+`no-core` 版本覆盖安装不会动已有配置。
 ```
+
+**附件约定**：GitHub Release 只上传上述 4 个安装包 / 便携包文件，**不再生成或上传 `.sha256` 校验文件**。
 
 **写法红线**：Release 页面面向普通用户，克制标准同 §4 的 README。不要在说明里堆实现细节（探测源重排、超时参数、700ms 预检、`ConnectCallback`、文件路径、提交哈希等一律不写），也不要写成长篇分点报告——一个功能一条 bullet 即可。
 

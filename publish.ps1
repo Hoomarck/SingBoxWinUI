@@ -6,7 +6,7 @@
 .DESCRIPTION
     流程：dotnet publish -> 组装干净暂存目录 -> 瘦身 -> 私人数据脱敏 -> 写入开箱即用默认配置
           -> 用 sing-box check 校验默认配置 -> 生成 with-core / no-core 双版本 .7z 便携包
-          -> 用 Inno Setup 编译 with-core / no-core 双版本安装向导 -> 逐个生成 SHA256。
+          -> 用 Inno Setup 编译 with-core / no-core 双版本安装向导。
 
     瘦身：
       * 附属资源只保留 zh-CN / zh-TW / en / en-US（其余 80+ 语言目录剔除）；
@@ -652,17 +652,13 @@ else {
     }
 }
 
-# ---- 7c. 逐文件 SHA256 ----
+# ---- 7c. 汇总产物清单（不再生成 .sha256 伴随文件，仅在终端打印摘要供核对）----
 
 $artifacts = @($archiveWithCore, $archiveNoCore, $setupWithCore, $setupNoCore) |
     Where-Object { Test-Path $_ } | ForEach-Object { Get-Item $_ }
 
 foreach ($item in $artifacts) {
-    $itemHash = (Get-FileHash -Path $item.FullName -Algorithm SHA256).Hash
-    $itemHashFile = "$($item.FullName).sha256"
-    "$itemHash  $($item.Name)" | Out-File -FilePath $itemHashFile -Encoding ASCII -NoNewline
-    Add-Content -Path $itemHashFile -Value "" -Encoding ASCII
-    Write-Ok "SHA256 -> $($item.Name).sha256"
+    Remove-BuildFile "$($item.FullName).sha256"
 }
 
 # 冒烟测试复用带内核的便携包
@@ -802,7 +798,7 @@ $stagingSize = ($stagingFiles | Measure-Object -Property Length -Sum).Sum
 Write-Host ""
 Write-Host "==================== 发行产物 ====================" -ForegroundColor Cyan
 foreach ($item in $artifacts) {
-    $digest = ((Get-Content "$($item.FullName).sha256" -Raw).Trim() -split '\s+')[0]
+    $digest = (Get-FileHash -Path $item.FullName -Algorithm SHA256).Hash
     Write-Host ("  {0,-58} {1,8:N2} MB  {2}" -f $item.Name, ($item.Length / 1MB), $digest)
 }
 Write-Host ("暂存目录 : {0}" -f $staging)
