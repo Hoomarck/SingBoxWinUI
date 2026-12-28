@@ -49,7 +49,7 @@
 ## ✨ 功能亮点
 
 - 🎨 **原生 Fluent 外观**　云母材质 + WinUI 3 原生控件，跟随系统深浅色。
-- 💾 **本地与 WebDAV 备份恢复**　配置可打包备份到本地或坚果云 WebDAV，换机器一键还原。
+- 💾 **本地与 WebDAV 备份恢复**　配置可打包备份到本地或坚果云 WebDAV，换机器一键还原；并与 Android 端 **[SingboxMD](https://github.com/Hoomarck/SingBoxMD)** 配置通用，支持双端无缝同步。
 
 ---
 
@@ -79,6 +79,12 @@ winget install doubinanberwan.SingBoxWinUI
 3. **打开开关**　回到「概览」页，打开右上角的开关；需要全局接管就再打开「系统代理」或「TUN 模式」。
 
 > TUN 模式需要管理员权限，开启时程序会自动请求一次授权。
+
+---
+
+## 📱 移动端兄弟项目（配置通用）
+
+- **[SingboxMD](https://github.com/Hoomarck/SingBoxMD)**　基于 Material 3 Expressive 设计的原生轻量级 Android sing-box 客户端。与 SingBoxWinUI 配置通用，支持通过本地备份包或 WebDAV 在 Windows 与 Android 设备之间无缝同步订阅、Mixin 与通用设置。
 
 ---
 
