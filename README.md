@@ -69,7 +69,7 @@
 ### 命令行安装（WinGet）
 
 ```powershell
-winget install doubinanberwan.SingBoxWinUI
+winget install Hoomarck.SingBoxWinUI
 ```
 
 ---
