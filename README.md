@@ -1,3 +1,5 @@
+<p align="right"><a href="README.en.md">English</a> | 简体中文</p>
+
 <div align="center">
 
 <img src="Assets/app-1024.png" width="96" alt="SingBoxWinUI" />
@@ -56,12 +58,12 @@
 ## 📦 下载与安装
 
 > 💡 **新手 / 首次安装**
-> 下载 **`SingBoxWinUI-Setup-v1.1.4-win-x64-with-core.exe`** —— 内置 `sing-box` 核心与全套规则集，**双击安装即可使用**，安装时可勾选「开机自启」和「桌面快捷方式」。
+> 下载 **`SingBoxWinUI-Setup-v1.1.3-win-x64-with-core.exe`** —— 内置 `sing-box` 核心与全套规则集，**双击安装即可使用**，安装时可勾选「开机自启」和「桌面快捷方式」。
 
 | 版本 | 适合谁 | 安装包（推荐） | 免安装便携包 |
 | :--- | :--- | :--- | :--- |
-| **with-core**<br>带核心完整版 | 首次使用 | `SingBoxWinUI-Setup-v1.1.4-win-x64-with-core.exe` | `SingBoxWinUI-v1.1.4-win-x64-with-core.7z` |
-| **no-core**<br>不带核心精简版 | 仅更新 |`SingBoxWinUI-Setup-v1.1.4-win-x64-no-core.exe` | `SingBoxWinUI-v1.1.4-win-x64-no-core.7z` |
+| **with-core**<br>带核心完整版 | 首次使用 | `SingBoxWinUI-Setup-v1.1.3-win-x64-with-core.exe` | `SingBoxWinUI-v1.1.3-win-x64-with-core.7z` |
+| **no-core**<br>不带核心精简版 | 仅更新 |`SingBoxWinUI-Setup-v1.1.3-win-x64-no-core.exe` | `SingBoxWinUI-v1.1.3-win-x64-no-core.7z` |
 
 
 ### 命令行安装（WinGet）
@@ -72,7 +74,7 @@ winget install doubinanberwan.SingBoxWinUI
 
 ---
 
-## 🚀 三步快速上手
+## 🚀 快速上手
 
 1. **安装并运行**　双击安装包完成安装，然后打开 **SingBoxWinUI**。
 2. **导入订阅**　进入「订阅」页，把订阅链接粘进输入框点「导入远程」，或点「导入本地文件」选择本地的配置 / 订阅文件。
@@ -82,9 +84,9 @@ winget install doubinanberwan.SingBoxWinUI
 
 ---
 
-## 📱 移动端兄弟项目（配置通用）
+## 📱 移动端项目（配置通用）
 
-- **[SingboxMD](https://github.com/Hoomarck/SingBoxMD)**　基于 Material 3 Expressive 设计的原生轻量级 Android sing-box 客户端。与 SingBoxWinUI 配置通用，支持通过本地备份包或 WebDAV 在 Windows 与 Android 设备之间无缝同步订阅、Mixin 与通用设置。
+- **[SingboxMD](https://github.com/Hoomarck/SingBoxMD)**　基于 Material 3 Expressive 设计的原生轻量级 Android sing-box 客户端。与 SingBoxWinUI 配置通用，支持通过本地备份包或 WebDAV 在 Windows 与 Android 设备之间无缝同步订阅、规则 与通用设置。
 
 ---
 
