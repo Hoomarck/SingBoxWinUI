@@ -72,7 +72,7 @@ winget install doubinanberwan.SingBoxWinUI
 
 ---
 
-## 🚀 三步快速上手
+## 🚀 快速上手
 
 1. **安装并运行**　双击安装包完成安装，然后打开 **SingBoxWinUI**。
 2. **导入订阅**　进入「订阅」页，把订阅链接粘进输入框点「导入远程」，或点「导入本地文件」选择本地的配置 / 订阅文件。
@@ -82,9 +82,9 @@ winget install doubinanberwan.SingBoxWinUI
 
 ---
 
-## 📱 移动端兄弟项目（配置通用）
+## 📱 移动端项目（配置通用）
 
-- **[SingboxMD](https://github.com/Hoomarck/SingBoxMD)**　基于 Material 3 Expressive 设计的原生轻量级 Android sing-box 客户端。与 SingBoxWinUI 配置通用，支持通过本地备份包或 WebDAV 在 Windows 与 Android 设备之间无缝同步订阅、Mixin 与通用设置。
+- **[SingboxMD](https://github.com/Hoomarck/SingBoxMD)**　基于 Material 3 Expressive 设计的原生轻量级 Android sing-box 客户端。与 SingBoxWinUI 配置通用，支持通过本地备份包或 WebDAV 在 Windows 与 Android 设备之间无缝同步订阅、规则 与通用设置。
 
 ---
 
