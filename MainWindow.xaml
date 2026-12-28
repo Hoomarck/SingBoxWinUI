@@ -151,7 +151,26 @@
             <Border
                 CornerRadius="8,0,0,0"
                 Background="{ThemeResource LayerFillColorDefaultBrush}">
-                <Frame x:Name="ContentFrame" Background="Transparent" />
+                <Grid>
+                    <Frame x:Name="ContentFrame" Background="Transparent" />
+
+                    <!-- 全局 Fluent Design 2 悬浮轻提示：顶部居中常驻不随页面滚动，自动消失且可手动关闭 -->
+                    <InfoBar
+                        x:Name="GlobalNotificationBar"
+                        HorizontalAlignment="Center"
+                        VerticalAlignment="Top"
+                        Margin="24,10,24,0"
+                        MaxWidth="560"
+                        CornerRadius="8"
+                        IsOpen="{x:Bind Notifications.IsOpen, Mode=OneWay}"
+                        IsClosable="True"
+                        Severity="{x:Bind Notifications.Severity, Mode=OneWay}"
+                        Message="{x:Bind Notifications.Message, Mode=OneWay}"
+                        CloseButtonClick="OnGlobalNotificationClosed"
+                        PointerEntered="OnGlobalNotificationPointerEntered"
+                        PointerExited="OnGlobalNotificationPointerExited"
+                        Canvas.ZIndex="100" />
+                </Grid>
             </Border>
         </NavigationView>
     </Grid>

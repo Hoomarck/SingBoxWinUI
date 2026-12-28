@@ -13,6 +13,9 @@ public sealed class TrayIconService : IDisposable
     private const int WmTrayIcon = WmApp + 1;
     private const int WmNull = 0x0000;
     private const int WmDestroy = 0x0002;
+    private const uint WmQueryEndSession = 0x0011;
+    private const uint WmEndSession = 0x0016;
+    private const uint WmDisplayChange = 0x007E;
     private const int WmLButtonDblClk = 0x0203;
     private const int WmRButtonUp = 0x0205;
     private const int WmContextMenu = 0x007B;
@@ -215,6 +218,25 @@ public sealed class TrayIconService : IDisposable
             {
                 ScheduleResumeEnsure();
             }
+        }
+        else if (message == WmDisplayChange)
+        {
+            var packed = lParam.ToInt64();
+            var width = (int)(packed & 0xFFFF);
+            var height = (int)((packed >> 16) & 0xFFFF);
+            RuntimeEventLog.DisplayChanged(width, height);
+        }
+        else if (message == WmQueryEndSession)
+        {
+            RuntimeEventLog.TrayWindowEvent("query_end_session", lParam.ToInt64());
+        }
+        else if (message == WmEndSession)
+        {
+            RuntimeEventLog.TrayWindowEvent("end_session", wParam.ToInt64());
+        }
+        else if (message == WmDestroy)
+        {
+            RuntimeEventLog.TrayWindowEvent("destroy", _disposed ? 1 : 0);
         }
 
         // 第二个实例发来的唤醒消息（可能是低权限进程，靠 ChangeWindowMessageFilterEx 放行）

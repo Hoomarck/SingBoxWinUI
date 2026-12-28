@@ -80,7 +80,7 @@ public partial class SettingsViewModel : ObservableObject
             "Dark" => 2,
             _ => 0,
         };
-        LanguageIndex = string.Equals(current.Language, LocalizationService.EnglishLanguage, StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+        LanguageIndex = LanguageToIndex(current.Language);
         SpeedTestUrl = current.SpeedTestUrl;
         UnifiedDelay = current.UnifiedDelay;
         EnableIpv6 = current.EnableIpv6;
@@ -113,12 +113,6 @@ public partial class SettingsViewModel : ObservableObject
         AutoCheckAppUpdate = current.AutoCheckAppUpdate;
 
         TunInterfaceName = current.TunInterfaceName;
-        TunStackIndex = current.TunStack?.ToLowerInvariant() switch
-        {
-            "gvisor" => 1,
-            "mixed" => 2,
-            _ => 0,
-        };
         TunMtu = current.TunMtu;
         TunAutoRoute = current.TunAutoRoute;
         TunStrictRoute = current.TunStrictRoute;
@@ -186,7 +180,7 @@ public partial class SettingsViewModel : ObservableObject
         {
             var current = _settings.Current;
             AppThemeIndex = current.AppTheme switch { "Light" => 1, "Dark" => 2, _ => 0 };
-            LanguageIndex = string.Equals(current.Language, LocalizationService.EnglishLanguage, StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+            LanguageIndex = LanguageToIndex(current.Language);
             SpeedTestUrl = current.SpeedTestUrl;
             UnifiedDelay = current.UnifiedDelay;
             EnableIpv6 = current.EnableIpv6;
@@ -206,12 +200,6 @@ public partial class SettingsViewModel : ObservableObject
             // TUN 参数：恢复备份后必须跟着刷新，否则界面显示旧值、
             // 用户点"应用"时写回的却是他以为没改过的新值。
             TunInterfaceName = current.TunInterfaceName;
-            TunStackIndex = current.TunStack?.ToLowerInvariant() switch
-            {
-                "gvisor" => 1,
-                "mixed" => 2,
-                _ => 0,
-            };
             TunMtu = current.TunMtu;
             TunAutoRoute = current.TunAutoRoute;
             TunStrictRoute = current.TunStrictRoute;
@@ -221,7 +209,8 @@ public partial class SettingsViewModel : ObservableObject
             _isLoading = false;
         }
 
-        // 主题赋值被 _isLoading 屏蔽了联动，这里补一次立即生效
+        // 主题与语言赋值被 _isLoading 屏蔽了联动，这里补一次立即生效
+        LocalizationService.Instance.SetLanguage(_settings.Current.Language);
         App.ApplyTheme(_settings.Current.AppTheme);
 
         // 自启的真实状态在系统里（计划任务 / Run 键），异步重新探测
@@ -231,12 +220,24 @@ public partial class SettingsViewModel : ObservableObject
     // ---- 下拉框选项（切换语言时整表重建，ComboBox 才会重画选中项）----
 
     /// <summary>
-    /// 语言下拉的选项本身不随语言变化（"简体中文"/"English" 用各自的母语书写）。
-    /// 刻意不在这里发通知：切语言时重建这个列表会把正在被点击的项销毁，
-    /// ComboBox 会短暂把 SelectedIndex 打回 -1，进而把语言又切回去。
+    /// 语言下拉选项：0 = 跟随系统 / 1 = 简体中文 / 2 = 繁體中文 / 3 = English。
+    /// 首项“跟随系统”随当前语言翻译，切语言刷新选项后由 RefreshComboSelections 恢复选中索引。
     /// </summary>
-    public IReadOnlyList<string> LanguageOptions { get; } =
-        [LocalizationService.Instance.SetLanguageChinese, LocalizationService.Instance.SetLanguageEnglish];
+    public IReadOnlyList<string> LanguageOptions =>
+    [
+        LocalizationService.Instance.SetLanguageSystem,
+        LocalizationService.Instance.SetLanguageChinese,
+        LocalizationService.Instance.SetLanguageTraditionalChinese,
+        LocalizationService.Instance.SetLanguageEnglish,
+    ];
+
+    private static int LanguageToIndex(string? language) => LocalizationService.NormalizePreference(language) switch
+    {
+        LocalizationService.ChineseLanguage => 1,
+        LocalizationService.TraditionalChineseLanguage => 2,
+        LocalizationService.EnglishLanguage => 3,
+        _ => 0,
+    };
 
     public IReadOnlyList<string> ThemeOptions =>
         [LocalizationService.Instance.SetThemeSystem, LocalizationService.Instance.SetThemeLight, LocalizationService.Instance.SetThemeDark];
@@ -255,8 +256,6 @@ public partial class SettingsViewModel : ObservableObject
         LocalizationService.Instance.CommonMinutes60,
     ];
 
-    public IReadOnlyList<string> TunStackOptions => ["system", "gvisor", "mixed"];
-
     /// <summary>
     /// 重新下发下拉框的选中索引。
     /// x:Bind 给 ItemsSource 赋值时 ComboBox 会把 SelectedIndex 重置成 -1，
@@ -271,6 +270,11 @@ public partial class SettingsViewModel : ObservableObject
         if (AppThemeIndex < 0)
         {
             AppThemeIndex = current.AppTheme switch { "Light" => 1, "Dark" => 2, _ => 0 };
+        }
+
+        if (LanguageIndex < 0)
+        {
+            LanguageIndex = LanguageToIndex(current.Language);
         }
 
         if (LightweightDelayIndex < 0)
@@ -300,6 +304,7 @@ public partial class SettingsViewModel : ObservableObject
 
         // 值没变时 SetProperty 不会发通知，但 ComboBox 自己停在 -1，
         // 所以这里无条件再推一次，让它按 VM 的值重新选中。
+        OnPropertyChanged(nameof(LanguageIndex));
         OnPropertyChanged(nameof(AppThemeIndex));
         OnPropertyChanged(nameof(LightweightDelayIndex));
         OnPropertyChanged(nameof(AutoTestDelayIntervalIndex));
@@ -307,6 +312,7 @@ public partial class SettingsViewModel : ObservableObject
 
     private void OnLanguageChanged(object? sender, EventArgs e)
     {
+        OnPropertyChanged(nameof(LanguageOptions));
         OnPropertyChanged(nameof(ThemeOptions));
         OnPropertyChanged(nameof(LightweightDelayOptions));
         OnPropertyChanged(nameof(AutoTestIntervalOptions));
@@ -362,10 +368,6 @@ public partial class SettingsViewModel : ObservableObject
     [ObservableProperty]
     public partial string TunInterfaceName { get; set; } = "singbox-tun";
 
-    /// <summary>0 = system / 1 = gvisor / 2 = mixed。</summary>
-    [ObservableProperty]
-    public partial int TunStackIndex { get; set; }
-
     /// <summary>MTU（NumberBox 用 double）。</summary>
     [ObservableProperty]
     public partial double TunMtu { get; set; } = 9000;
@@ -379,9 +381,25 @@ public partial class SettingsViewModel : ObservableObject
     [ObservableProperty]
     public partial string CoreVersion { get; set; } = LocalizationService.Instance.Say("检测中…", "Detecting...");
 
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(HasStatus))]
-    public partial string StatusMessage { get; set; } = string.Empty;
+    private string _statusMessage = string.Empty;
+
+    public string StatusMessage
+    {
+        get => _statusMessage;
+        set
+        {
+            var next = value ?? string.Empty;
+            if (SetProperty(ref _statusMessage, next))
+            {
+                OnPropertyChanged(nameof(HasStatus));
+            }
+
+            if (!string.IsNullOrWhiteSpace(next))
+            {
+                App.Notifications?.Show(next);
+            }
+        }
+    }
 
     public bool HasStatus => !string.IsNullOrEmpty(StatusMessage);
 
@@ -531,9 +549,19 @@ public partial class SettingsViewModel : ObservableObject
 
     partial void OnLanguageIndexChanged(int value)
     {
-        var language = value == 1
-            ? LocalizationService.EnglishLanguage
-            : LocalizationService.ChineseLanguage;
+        // 换 ItemsSource 时 ComboBox 会先把 SelectedIndex 打成 -1 再写回，忽略这个噪声
+        if (value < 0)
+        {
+            return;
+        }
+
+        var language = value switch
+        {
+            1 => LocalizationService.ChineseLanguage,
+            2 => LocalizationService.TraditionalChineseLanguage,
+            3 => LocalizationService.EnglishLanguage,
+            _ => LocalizationService.SystemLanguage,
+        };
 
         // 先切界面再落盘：SetLanguage 会同步触发全量刷新，用户立刻看到效果
         LocalizationService.Instance.SetLanguage(language);
@@ -729,22 +757,6 @@ public partial class SettingsViewModel : ObservableObject
         }
 
         _settings.Current.TunInterfaceName = string.IsNullOrWhiteSpace(value) ? "singbox-tun" : value.Trim();
-        _settings.Save();
-    }
-
-    partial void OnTunStackIndexChanged(int value)
-    {
-        if (_isLoading)
-        {
-            return;
-        }
-
-        _settings.Current.TunStack = value switch
-        {
-            1 => "gvisor",
-            2 => "mixed",
-            _ => "system",
-        };
         _settings.Save();
     }
 

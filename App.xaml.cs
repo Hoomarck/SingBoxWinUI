@@ -34,6 +34,9 @@ public partial class App : Application
 
     public static RuleSetsViewModel RuleSets { get; private set; } = null!;
 
+    /// <summary>全局 Fluent Design 轻提示服务（自动消失、可手动关闭，全页共用）。</summary>
+    public static NotificationService Notifications { get; private set; } = null!;
+
     /// <summary>订阅元数据与文件管理。</summary>
     public static ProfileManagerService ProfileManager { get; private set; } = null!;
 
@@ -125,6 +128,7 @@ public partial class App : Application
         ProfileManager = new ProfileManagerService(AppSettings, coreDirectory);
         ProfileManager.Load();
 
+        Notifications = new NotificationService(dispatcher);
         Main = new MainViewModel(dispatcher, AppSettings, ProfileManager, ParseConfigArgument());
 
         if (_elevateDeclined)
@@ -189,6 +193,7 @@ public partial class App : Application
     public static async Task ReloadAfterRestoreAsync()
     {
         AppSettings.Load();
+        LocalizationService.Instance.SetLanguage(AppSettings.Current.Language);
         ProfileManager.Load();
 
         Main.RefreshFromSettings();
@@ -510,7 +515,13 @@ public partial class App : Application
     {
         UnhandledException += OnUiThreadUnhandledException;
         AppDomain.CurrentDomain.UnhandledException += OnDomainUnhandledException;
+        AppDomain.CurrentDomain.ProcessExit += OnProcessExit;
         TaskScheduler.UnobservedTaskException += OnUnobservedTaskException;
+    }
+
+    private static void OnProcessExit(object? sender, EventArgs e)
+    {
+        RuntimeEventLog.ProcessExit();
     }
 
     private void OnUiThreadUnhandledException(object sender, Microsoft.UI.Xaml.UnhandledExceptionEventArgs e)

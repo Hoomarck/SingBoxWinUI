@@ -49,8 +49,22 @@ public partial class LogsViewModel : ObservableObject
     [ObservableProperty]
     public partial bool AutoScroll { get; set; } = true;
 
-    [ObservableProperty]
-    public partial string StatusText { get; set; } = string.Empty;
+    private string _statusText = string.Empty;
+
+    public string StatusText
+    {
+        get => _statusText;
+        set
+        {
+            var next = value ?? string.Empty;
+            SetProperty(ref _statusText, next);
+
+            if (!string.IsNullOrWhiteSpace(next))
+            {
+                App.Notifications?.Show(next);
+            }
+        }
+    }
 
     /// <summary>级别筛选下拉框的显示文案。</summary>
     public IReadOnlyList<string> LevelOptions =>

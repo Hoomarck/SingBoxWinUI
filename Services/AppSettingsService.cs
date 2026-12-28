@@ -23,8 +23,8 @@ public sealed class AppSettings
     /// <summary>启动应用 10 秒后自动检查客户端新版本（后台轻量模式下不触发）。</summary>
     public bool AutoCheckAppUpdate { get; set; } = true;
 
-    /// <summary>界面语言：zh-CN / en-US。</summary>
-    public string Language { get; set; } = LocalizationService.ChineseLanguage;
+    /// <summary>界面语言：system（跟随系统）/ zh-CN / zh-TW / en-US。</summary>
+    public string Language { get; set; } = LocalizationService.SystemLanguage;
 
     /// <summary>Default / Light / Dark。</summary>
     public string AppTheme { get; set; } = "Default";
@@ -114,8 +114,9 @@ public sealed class AppSettings
     /// <summary>TUN 网卡设备名（interface_name）。</summary>
     public string TunInterfaceName { get; set; } = "singbox-tun";
 
-    /// <summary>TUN 网络栈：system / gvisor / mixed。</summary>
-    public string TunStack { get; set; } = "system";
+    /// <summary>历史遗留字段（sing-box 1.15 起已废弃 TUN stack）；仅保留反序列化兼容，不再写入运行配置。</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public string TunStack { get; set; } = string.Empty;
 
     /// <summary>TUN MTU。</summary>
     public int TunMtu { get; set; } = 9000;

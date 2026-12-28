@@ -6,9 +6,9 @@
     <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
     <RootNamespace>SingBoxWinUI</RootNamespace>
     <!-- 客户端版本：Assembly.GetExecutingAssembly().GetName().Version 与 About 卡片读取此值 -->
-    <Version>1.1.3</Version>
-    <AssemblyVersion>1.1.3.0</AssemblyVersion>
-    <FileVersion>1.1.3.0</FileVersion>
+    <Version>1.1.4</Version>
+    <AssemblyVersion>1.1.4.0</AssemblyVersion>
+    <FileVersion>1.1.4.0</FileVersion>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <!-- 应用图标：同时用于 exe、任务栏、Alt+Tab -->
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
@@ -38,7 +38,7 @@
     <!-- 只保留中文/英文的附属资源（WinUI 与 .NET 的 xx-XX\*.mui 目录）。
          不指定时会带 80+ 个语言目录、约 150 个 mui 文件；界面语言只有中文，
          其它语言除了占体积没有意义。publish.ps1 里还有一道兜底剪裁。 -->
-    <SatelliteResourceLanguages>zh-Hans;zh-CN;en-US</SatelliteResourceLanguages>
+    <SatelliteResourceLanguages>zh-Hans;zh-CN;zh-Hant;zh-TW;en-US</SatelliteResourceLanguages>
 
     <!-- 轻量模式内存策略：
          ServerGarbageCollection=false —— 桌面单进程用工作站 GC，Server GC 会为每个核心

@@ -30,6 +30,21 @@ internal static class RuntimeEventLog
 
     public static void AppExitFinished() => Write("app.exit.done");
 
+    public static void ProcessExit() => Write("app.process_exit");
+
+    public static void KernelJobAssigned(bool ok, int errorCode) =>
+        Write("kernel.job_assign", string.Create(
+            CultureInfo.InvariantCulture,
+            $"ok={ok} error={FormatCode(errorCode)}"));
+
+    public static void DisplayChanged(int width, int height) =>
+        Write("display.changed", string.Create(CultureInfo.InvariantCulture, $"size={width}x{height}"));
+
+    public static void TrayWindowEvent(string kind, long detail = 0) =>
+        Write("tray.window_event", string.Create(
+            CultureInfo.InvariantCulture,
+            $"event={kind} detail=0x{unchecked((ulong)detail):X}"));
+
     public static void KernelStarted(int pid) =>
         Write("kernel.started", string.Create(CultureInfo.InvariantCulture, $"kernel_pid={pid}"));
 

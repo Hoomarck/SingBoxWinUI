@@ -318,11 +318,6 @@ public sealed partial class SettingsPage : Page
         return await _dialogs.ShowAsync(dialog) == ContentDialogResult.Primary;
     }
 
-    private void OnStatusInfoBarClosed(InfoBar sender, object args)
-    {
-        ViewModel.StatusMessage = string.Empty;
-    }
-
     private void ScheduleComboRefresh() => DispatcherQueue.TryEnqueue(
         Microsoft.UI.Dispatching.DispatcherQueuePriority.Low,
         () => ViewModel.RefreshComboSelections());

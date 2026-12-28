@@ -58,7 +58,7 @@ public partial class ProxiesViewModel : ObservableObject
     [RelayCommand]
     private async Task RefreshAsync()
     {
-        await LoadAsync(quiet: false);
+        await LoadAsync(quiet: false, notify: true);
     }
 
     /// <summary>后台定时测速：只在开关打开且内核运行中才真正执行。</summary>
@@ -250,6 +250,11 @@ public partial class ProxiesViewModel : ObservableObject
             // 正按延迟排序时，测完自动重排
             group.RefreshSortIfNeeded();
             _main.AppendLog($"[节点] {group.Name} 测速完成（{group.Nodes.Count} 个节点）");
+            App.Notifications?.Show(
+                LocalizationService.Instance.Say(
+                    $"{group.Name} 测速完成（{group.Nodes.Count} 个节点）",
+                    $"{group.Name} delay test complete ({group.Nodes.Count} nodes)"),
+                Microsoft.UI.Xaml.Controls.InfoBarSeverity.Success);
         }
         catch (OperationCanceledException)
         {
@@ -260,6 +265,9 @@ public partial class ProxiesViewModel : ObservableObject
             if (!ct.IsCancellationRequested)
             {
                 _main.AppendLog($"[节点] 测速失败：{ex.Message}");
+                App.Notifications?.Show(
+                    LocalizationService.Instance.Say($"测速失败：{ex.Message}", $"Delay test failed: {ex.Message}"),
+                    Microsoft.UI.Xaml.Controls.InfoBarSeverity.Error);
             }
         }
         finally
@@ -325,6 +333,11 @@ public partial class ProxiesViewModel : ObservableObject
         if (!string.Equals(group.Type, "Selector", StringComparison.OrdinalIgnoreCase))
         {
             _main.AppendLog($"[节点] {group.Name} 是 {group.Type} 组，不支持手动切换");
+            App.Notifications?.Show(
+                LocalizationService.Instance.Say(
+                    $"{group.Name} 是 {group.Type} 组，不支持手动切换",
+                    $"{group.Name} is a {group.Type} group and cannot be switched manually."),
+                Microsoft.UI.Xaml.Controls.InfoBarSeverity.Warning);
             return;
         }
 
@@ -353,14 +366,20 @@ public partial class ProxiesViewModel : ObservableObject
             RememberSelection(group.Name, node.Name);
 
             _main.AppendLog($"[节点] 已将 {group.Name} 切换至 {node.Name}");
+            App.Notifications?.Show(
+                LocalizationService.Instance.Say($"已将 {group.Name} 切换至 {node.Name}", $"Switched {group.Name} to {node.Name}"),
+                Microsoft.UI.Xaml.Controls.InfoBarSeverity.Success);
         }
         catch (Exception ex)
         {
             _main.AppendLog($"[节点] 切换失败：{ex.Message}");
+            App.Notifications?.Show(
+                LocalizationService.Instance.Say($"切换失败：{ex.Message}", $"Switch failed: {ex.Message}"),
+                Microsoft.UI.Xaml.Controls.InfoBarSeverity.Error);
         }
     }
 
-    private async Task<bool> LoadAsync(bool quiet)
+    private async Task<bool> LoadAsync(bool quiet, bool notify = false)
     {
         if (!IsRunning || IsRefreshing)
         {
@@ -419,6 +438,15 @@ public partial class ProxiesViewModel : ObservableObject
             // 内核刚起来时 selector 的 now 来自配置/缓存，可能与客户端记录不一致，对齐一次
             await SyncSavedSelectionsAsync(api);
 
+            if (notify)
+            {
+                App.Notifications?.Show(
+                    LocalizationService.Instance.Say(
+                        $"已刷新 {ProxyGroups.Count} 个策略组",
+                        $"Refreshed {ProxyGroups.Count} proxy groups"),
+                    Microsoft.UI.Xaml.Controls.InfoBarSeverity.Success);
+            }
+
             return ProxyGroups.Count > 0;
         }
         catch (Exception ex)
@@ -426,6 +454,9 @@ public partial class ProxiesViewModel : ObservableObject
             if (!quiet)
             {
                 _main.AppendLog($"[节点] 拉取失败：{ex.Message}");
+                App.Notifications?.Show(
+                    LocalizationService.Instance.Say($"节点拉取失败：{ex.Message}", $"Failed to load proxies: {ex.Message}"),
+                    Microsoft.UI.Xaml.Controls.InfoBarSeverity.Error);
             }
 
             return false;

@@ -521,10 +521,16 @@ public partial class MainViewModel : ObservableObject
             package.SetText(info.Ip);
             Clipboard.SetContent(package);
             SetConnectivityHint(ConnectivityHint.Copied);
+            App.Notifications?.Show(
+                LocalizationService.Instance.ConnCopied,
+                Microsoft.UI.Xaml.Controls.InfoBarSeverity.Success);
         }
         catch (Exception ex)
         {
             AppendLog($"[连通性] 复制 IP 失败：{ex.Message}");
+            App.Notifications?.Show(
+                LocalizationService.Instance.Say($"复制 IP 失败：{ex.Message}", $"Failed to copy IP: {ex.Message}"),
+                Microsoft.UI.Xaml.Controls.InfoBarSeverity.Error);
         }
     }
 
@@ -1691,6 +1697,9 @@ public partial class MainViewModel : ObservableObject
             SingleInstance.TryAcquire(waitForHandover: false, timeoutMs: 0);
 
             AppendLog($"[错误] 提权失败：{ex.Message}");
+            App.Notifications?.Show(
+                LocalizationService.Instance.Say("已取消管理员提权，TUN 模式不可用。", "Administrator elevation cancelled; TUN mode is unavailable."),
+                Microsoft.UI.Xaml.Controls.InfoBarSeverity.Warning);
             return false;
         }
 
@@ -2035,7 +2044,6 @@ public partial class MainViewModel : ObservableObject
                 ClashMode,
                 new TunSettings(
                     _settings.Current.TunInterfaceName,
-                    _settings.Current.TunStack,
                     _settings.Current.TunMtu,
                     _settings.Current.TunAutoRoute,
                     _settings.Current.TunStrictRoute),
@@ -2610,6 +2618,11 @@ public partial class MainViewModel : ObservableObject
     private void Fail(string message)
     {
         AppendLog($"[错误] {message}");
+        if (!_isInLightweightMode && !_isShutdown)
+        {
+            App.Notifications?.Show(message, Microsoft.UI.Xaml.Controls.InfoBarSeverity.Error);
+        }
+
         CancelClashModeSync();
         _lastAppliedMode = null;
 

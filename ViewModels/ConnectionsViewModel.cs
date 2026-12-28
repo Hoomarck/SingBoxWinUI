@@ -161,8 +161,22 @@ public partial class ConnectionsViewModel : ObservableObject
     [ObservableProperty]
     public partial string TotalTrafficText { get; set; } = "↓ 0 B  ↑ 0 B";
 
-    [ObservableProperty]
-    public partial string StatusMessage { get; set; } = string.Empty;
+    private string _statusMessage = string.Empty;
+
+    public string StatusMessage
+    {
+        get => _statusMessage;
+        set
+        {
+            var next = value ?? string.Empty;
+            SetProperty(ref _statusMessage, next);
+
+            if (!string.IsNullOrWhiteSpace(next))
+            {
+                App.Notifications?.Show(next);
+            }
+        }
+    }
 
     public string SortDirectionText => SortDescending ? "↓" : "↑";
 
@@ -282,6 +296,7 @@ public partial class ConnectionsViewModel : ObservableObject
         ClearConnections();
         ConnectionCount = 0;
         _main.AppendLog("[连接] 已断开全部活动连接");
+        StatusMessage = LocalizationService.Instance.Say("已断开全部活动连接", "Closed all active connections");
     }
 
     public async Task CloseConnectionAsync(ConnectionItem item)
@@ -306,6 +321,7 @@ public partial class ConnectionsViewModel : ObservableObject
         _prevSnapshot.Remove(item.Id);
         ApplyFilterAndSort();
         _main.AppendLog($"[连接] 已断开：{item.Target}");
+        StatusMessage = LocalizationService.Instance.Say($"已断开 {item.Target}", $"Closed {item.Target}");
     }
 
     private async Task RunPollLoopAsync(CancellationToken ct)

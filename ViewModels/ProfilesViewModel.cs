@@ -105,9 +105,25 @@ public partial class ProfilesViewModel : ObservableObject
     [ObservableProperty]
     public partial bool IsBusy { get; set; }
 
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(HasStatus))]
-    public partial string StatusMessage { get; set; } = string.Empty;
+    private string _statusMessage = string.Empty;
+
+    public string StatusMessage
+    {
+        get => _statusMessage;
+        set
+        {
+            var next = value ?? string.Empty;
+            if (SetProperty(ref _statusMessage, next))
+            {
+                OnPropertyChanged(nameof(HasStatus));
+            }
+
+            if (!string.IsNullOrWhiteSpace(next))
+            {
+                App.Notifications?.Show(next);
+            }
+        }
+    }
 
     public bool HasStatus => !string.IsNullOrEmpty(StatusMessage);
 

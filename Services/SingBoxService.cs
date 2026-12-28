@@ -53,6 +53,13 @@ public sealed class SingBoxService : IDisposable
 
     private Process? _process;
 
+    /// <summary>
+    /// 绑定内核子进程的 Windows JobObject（JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE）。
+    /// 正常退出时先走 Stop() 的 CTRL_BREAK 优雅关闭；若主进程意外崩溃/静默退出，
+    /// 操作系统关闭此句柄时会自动终止孤儿 sing-box.exe，避免残留失效的 singbox-tun 阻塞外网。
+    /// </summary>
+    private IntPtr _jobHandle;
+
     public SingBoxService()
     {
         CoreDirectory = DefaultCoreDirectory;
@@ -475,6 +482,7 @@ public sealed class SingBoxService : IDisposable
         }
 
         _process = process;
+        AttachToKillOnCloseJob(process);
         RuntimeEventLog.KernelStarted(process.Id);
         process.BeginOutputReadLine();
         process.BeginErrorReadLine();
@@ -632,7 +640,125 @@ public sealed class SingBoxService : IDisposable
         Stop(2000);
         _process?.Dispose();
         _process = null;
+
+        // 必须在 Stop() 之后再关 Job 句柄：确保正常退出优先走 CTRL_BREAK 优雅清理 Wintun。
+        if (_jobHandle != IntPtr.Zero)
+        {
+            CloseHandle(_jobHandle);
+            _jobHandle = IntPtr.Zero;
+        }
     }
+
+    private void AttachToKillOnCloseJob(Process process)
+    {
+        try
+        {
+            var job = EnsureKillOnCloseJob();
+            if (job == IntPtr.Zero)
+            {
+                return;
+            }
+
+            if (AssignProcessToJobObject(job, process.Handle))
+            {
+                RuntimeEventLog.KernelJobAssigned(true, 0);
+            }
+            else
+            {
+                RuntimeEventLog.KernelJobAssigned(false, Marshal.GetLastWin32Error());
+            }
+        }
+        catch (Exception ex)
+        {
+            RuntimeEventLog.KernelJobAssigned(false, ex.HResult);
+        }
+    }
+
+    private IntPtr EnsureKillOnCloseJob()
+    {
+        if (_jobHandle != IntPtr.Zero)
+        {
+            return _jobHandle;
+        }
+
+        var job = CreateJobObjectW(IntPtr.Zero, null);
+        if (job == IntPtr.Zero)
+        {
+            RuntimeEventLog.KernelJobAssigned(false, Marshal.GetLastWin32Error());
+            return IntPtr.Zero;
+        }
+
+        var info = new JobObjectExtendedLimitInformation
+        {
+            BasicLimitInformation = new JobObjectBasicLimitInformation
+            {
+                LimitFlags = JobObjectLimitKillOnJobClose,
+            },
+        };
+
+        var size = (uint)Marshal.SizeOf<JobObjectExtendedLimitInformation>();
+        if (!SetInformationJobObject(job, JobObjectExtendedLimitInformationClass, ref info, size))
+        {
+            RuntimeEventLog.KernelJobAssigned(false, Marshal.GetLastWin32Error());
+            CloseHandle(job);
+            return IntPtr.Zero;
+        }
+
+        _jobHandle = job;
+        return job;
+    }
+
+    private const int JobObjectExtendedLimitInformationClass = 9;
+    private const uint JobObjectLimitKillOnJobClose = 0x00002000;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct JobObjectBasicLimitInformation
+    {
+        public long PerProcessUserTimeLimit;
+        public long PerJobUserTimeLimit;
+        public uint LimitFlags;
+        public UIntPtr MinimumWorkingSetSize;
+        public UIntPtr MaximumWorkingSetSize;
+        public uint ActiveProcessLimit;
+        public UIntPtr Affinity;
+        public uint PriorityClass;
+        public uint SchedulingClass;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct IoCounters
+    {
+        public ulong ReadOperationCount;
+        public ulong WriteOperationCount;
+        public ulong OtherOperationCount;
+        public ulong ReadTransferCount;
+        public ulong WriteTransferCount;
+        public ulong OtherTransferCount;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct JobObjectExtendedLimitInformation
+    {
+        public JobObjectBasicLimitInformation BasicLimitInformation;
+        public IoCounters IoInfo;
+        public UIntPtr ProcessMemoryLimit;
+        public UIntPtr JobMemoryLimit;
+        public UIntPtr PeakProcessMemoryUsed;
+        public UIntPtr PeakJobMemoryUsed;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr CreateJobObjectW(IntPtr lpJobAttributes, string? lpName);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetInformationJobObject(
+        IntPtr hJob,
+        int jobObjectInformationClass,
+        ref JobObjectExtendedLimitInformation lpJobObjectInformation,
+        uint cbJobObjectInformationLength);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool AssignProcessToJobObject(IntPtr hJob, IntPtr hProcess);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool AttachConsole(uint dwProcessId);

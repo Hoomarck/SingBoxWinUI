@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Runtime.InteropServices;
 using CommunityToolkit.Mvvm.ComponentModel;
 
 namespace SingBoxWinUI.Services;
@@ -10,308 +12,350 @@ namespace SingBoxWinUI.Services;
 /// </summary>
 public sealed class LocalizationService : ObservableObject
 {
+    public const string SystemLanguage = "system";
     public const string ChineseLanguage = "zh-CN";
+    public const string TraditionalChineseLanguage = "zh-TW";
     public const string EnglishLanguage = "en-US";
+
+    private const uint LcMapTraditionalChinese = 0x04000000;
+
+    /// <summary>
+    /// 供临时状态文案 Say(zh, en) 自动转繁体时优先替换的惯用词汇表（先做词级替换，再做字级转换）。
+    /// 核心 UI 词条均已在 Strings 与动态方法中手工翻译，不依赖此回退。
+    /// </summary>
+    private static readonly (string Simplified, string Traditional)[] TraditionalTermReplacements =
+    [
+        ("计划任务", "工作排程"),
+        ("注册表", "登錄檔"),
+        ("文件夹", "資料夾"),
+        ("配置文件", "設定檔"),
+        ("文件", "檔案"),
+        ("软件", "軟體"),
+        ("默认", "預設"),
+        ("缓存", "快取"),
+        ("内存", "記憶體"),
+        ("网卡", "網路卡"),
+        ("网络", "網路"),
+        ("信息", "資訊"),
+        ("链接", "連結"),
+        ("本地", "本機"),
+        ("内核", "核心"),
+        ("托盘", "系統匣"),
+        ("拓展", "擴充"),
+        ("运行", "執行"),
+        ("目录", "資料夾"),
+        ("配置", "設定"),
+        ("云端", "雲端"),
+        ("手机", "手機"),
+        ("进程", "處理程序"),
+        ("节点", "節點"),
+        ("订阅", "訂閱"),
+        ("创建", "建立"),
+        ("保存", "儲存"),
+        ("并", "並"),
+    ];
 
     public static LocalizationService Instance { get; } = new();
 
-    private static readonly Dictionary<string, (string Zh, string En)> Strings = new(StringComparer.Ordinal)
+    private static readonly Dictionary<string, (string Zh, string ZhHant, string En)> Strings = new(StringComparer.Ordinal)
     {
-        ["NavOverview"] = ("概览", "Overview"),
-        ["NavProxies"] = ("节点策略", "Proxies"),
-        ["NavConnections"] = ("活动连接", "Connections"),
-        ["NavLogs"] = ("运行日志", "Logs"),
-        ["NavProfiles"] = ("订阅管理", "Profiles"),
-        ["NavSettings"] = ("设置", "Settings"),
-        ["SidebarMemory"] = ("内存", "Mem"),
-        ["TrayShowWindow"] = ("显示主界面", "Show Window"),
-        ["TrayStartCore"] = ("启动内核", "Start Core"),
-        ["TrayStopCore"] = ("停止内核", "Stop Core"),
-        ["TrayExit"] = ("彻底退出", "Exit"),
-        ["TrayModeRule"] = ("规则 (Rule)", "Rule"),
-        ["TrayModeGlobal"] = ("全局 (Global)", "Global"),
-        ["TrayModeDirect"] = ("直连 (Direct)", "Direct"),
-        ["CommonOk"] = ("确定", "OK"),
-        ["CommonCancel"] = ("取消", "Cancel"),
-        ["CommonSave"] = ("保存", "Save"),
-        ["CommonDelete"] = ("删除", "Delete"),
-        ["CommonRestoreDefault"] = ("恢复默认", "Restore Default"),
-        ["CommonMinutes1"] = ("1 分钟", "1 min"),
-        ["CommonMinutes3"] = ("3 分钟", "3 min"),
-        ["CommonMinutes5"] = ("5 分钟", "5 min"),
-        ["CommonMinutes10"] = ("10 分钟", "10 min"),
-        ["CommonMinutes15"] = ("15 分钟", "15 min"),
-        ["CommonMinutes30"] = ("30 分钟", "30 min"),
-        ["CommonMinutes60"] = ("60 分钟", "60 min"),
-        ["CommonHour1"] = ("每 1 小时", "Every hour"),
-        ["CommonHour6"] = ("每 6 小时", "Every 6 hours"),
-        ["CommonHour12"] = ("每 12 小时", "Every 12 hours"),
-        ["CommonHour24"] = ("每 24 小时", "Every 24 hours"),
-        ["CommonNever"] = ("不自动更新", "Never"),
-        ["StatusRunning"] = ("运行中", "Running"),
-        ["StatusStopped"] = ("未运行", "Stopped"),
-        ["HomeManageProfiles"] = ("切换/管理订阅", "Manage Profiles"),
-        ["HomeToggleCore"] = ("启停 sing-box 内核", "Start or stop the sing-box core"),
-        ["HomeCurrentProfile"] = ("当前订阅", "Current Profile"),
-        ["HomeUpdateProfile"] = ("更新订阅", "Update"),
-        ["HomeUpdatedAt"] = ("更新时间", "Updated"),
-        ["HomeExpiresAt"] = ("到期时间", "Expires"),
-        ["HomeUsedTotal"] = ("已用 / 总流量", "Used / Total"),
-        ["HomeUsageA11y"] = ("订阅流量使用比例", "Subscription usage"),
-        ["HomeRemoteProfile"] = ("在线订阅", "Remote"),
-        ["HomeLocalProfile"] = ("本地配置", "Local"),
-        ["HomeTunAdminHint"] = ("TUN 需要管理员权限，否则内核无法创建网卡。", "Administrator privileges are required for TUN mode, otherwise the core cannot create the adapter."),
-        ["HomeRestartAsAdmin"] = ("以管理员身份重启（TUN 必需）", "Restart as Admin"),
-        ["HomeDismiss"] = ("关闭提示", "Dismiss"),
-        ["HomeAppIcon"] = ("应用图标", "Application icon"),
-        ["HomeProxyMode"] = ("代理模式", "Proxy Mode"),
-        ["HomeProxyModeHint"] = ("运行中切换立即生效", "Applies immediately while running"),
-        ["HomeModeRule"] = ("规则", "Rule"),
-        ["HomeModeGlobal"] = ("全局", "Global"),
-        ["HomeModeDirect"] = ("直连", "Direct"),
-        ["HomeModeRuleA11y"] = ("规则模式", "Rule mode"),
-        ["HomeModeGlobalA11y"] = ("全局模式", "Global mode"),
-        ["HomeModeDirectA11y"] = ("直连模式", "Direct mode"),
-        ["HomeNetworkSettings"] = ("网络设置", "Network Settings"),
-        ["HomeSystemProxy"] = ("系统代理", "System Proxy"),
-        ["HomeSystemProxyA11y"] = ("启用系统代理", "Enable system proxy"),
-        ["HomeTunMode"] = ("TUN 模式", "TUN Mode"),
-        ["HomeTunModeA11y"] = ("启用 TUN 模式", "Enable TUN mode"),
-        ["ProxiesRefresh"] = ("刷新节点", "Refresh"),
-        ["ProxiesTestLatency"] = ("一键测速", "Test Latency"),
-        ["ProxiesTesting"] = ("测速中", "Testing"),
-        ["ProxiesSortDefault"] = ("排序: 默认", "Sort: Default"),
-        ["ProxiesSortDelay"] = ("排序: 延迟", "Sort: Delay"),
-        ["ProxiesSortName"] = ("排序: 名称", "Sort: Name"),
-        ["ProxiesToggleSort"] = ("切换升序 / 降序", "Toggle ascending / descending"),
-        ["ProxiesToggleSortA11y"] = ("切换升降序", "Toggle sort order"),
-        ["ProxiesClickCardHint"] = ("点击卡片切换节点", "Click a card to switch node"),
-        ["ProxiesStartCoreFirst"] = ("请先在「概览与日志」中启动内核", "Start the core on the Overview page first"),
-        ["ProfilesNewName"] = ("订阅名称", "Profile name"),
-        ["ProfilesNewNameA11y"] = ("新订阅名称", "New profile name"),
-        ["ProfilesNewUrl"] = ("订阅链接（https://...）", "Subscription URL (https://...)"),
-        ["ProfilesNewUrlA11y"] = ("新订阅链接", "New subscription URL"),
-        ["ProfilesImportRemote"] = ("导入在线订阅", "Import Remote"),
-        ["ProfilesImportLocal"] = ("导入本地文件", "Import Local File"),
-        ["ProfilesUpdateAll"] = ("更新全部订阅", "Update All"),
-        ["ProfilesUpdateNow"] = ("立即更新", "Update"),
-        ["ProfilesEnable"] = ("启用此订阅", "Enable this profile"),
-        ["ProfilesInUse"] = ("当前使用", "In use"),
-        ["ProfilesRenameEdit"] = ("重命名/编辑", "Rename / Edit"),
-        ["ProfilesInterval"] = ("定时更新", "Auto update"),
-        ["ProfilesIntervalA11y"] = ("定时更新周期", "Update interval"),
-        ["ProfilesMixinTitle"] = ("全局拓展配置（Mixin）", "Global Mixin"),
-        ["ProfilesPreMixin"] = ("全局前置拓展", "Pre-mixin"),
-        ["ProfilesPostMixin"] = ("全局后置拓展", "Post-mixin"),
-        ["ProfilesPreMixinHint"] = ("覆盖订阅默认字段，并将规则/节点前置插入（高优先级抢占）", "Overrides subscription fields and prepends rules / nodes (higher priority)."),
-        ["ProfilesPostMixinHint"] = ("在订阅配置末尾追加自定义规则、规则集或自建节点", "Appends custom rules, rule-sets or nodes to the end of the subscription config."),
-        ["ProfilesEditPreJson"] = ("编辑前置 JSON", "Edit pre-mixin JSON"),
-        ["ProfilesEditPostJson"] = ("编辑后置 JSON", "Edit post-mixin JSON"),
-        ["ProfilesEnablePreA11y"] = ("启用全局前置拓展", "Enable pre-mixin"),
-        ["ProfilesEnablePostA11y"] = ("启用全局后置拓展", "Enable post-mixin"),
-        ["ProfilesEditTitle"] = ("编辑订阅", "Edit Profile"),
-        ["ProfilesDeleteTitle"] = ("删除订阅", "Delete Profile"),
-        ["ProfilesPreMixinJson"] = ("前置拓展 JSON", "Pre-mixin JSON"),
-        ["ProfilesPostMixinJson"] = ("后置拓展 JSON", "Post-mixin JSON"),
-        ["ProfilesOpenWithEditor"] = ("用系统默认编辑器打开文件", "Open with the system default editor"),
-        ["ProfilesEditPreMixinTitle"] = ("编辑全局前置拓展", "Edit Global Pre-mixin"),
-        ["ProfilesEditPostMixinTitle"] = ("编辑全局后置拓展", "Edit Global Post-mixin"),
-        ["ProfilesLocalUrlReadonly"] = ("本地配置不可修改链接", "A local profile's URL cannot be changed"),
-        ["ConnPause"] = ("暂停刷新", "Pause"),
-        ["ConnResume"] = ("继续刷新", "Resume"),
-        ["ConnShowColumns"] = ("显示参数", "Columns"),
-        ["ConnCloseAll"] = ("全部断开", "Close All"),
-        ["ConnSortByA11y"] = ("排序维度", "Sort by"),
-        ["ConnSearchA11y"] = ("连接搜索", "Connection search"),
-        ["ConnSearchPlaceholder"] = ("搜索 域名 / IP / 进程 / 规则 / 出站", "Search host / IP / process / rule / outbound"),
-        ["ConnColHost"] = ("目标域名", "Host"),
-        ["ConnColDestinationIp"] = ("目标 IP 地址", "Destination IP"),
-        ["ConnColProcess"] = ("进程名称", "Process"),
-        ["ConnColRule"] = ("命中路由规则", "Rule"),
-        ["ConnColChain"] = ("出站节点链路", "Outbound chain"),
-        ["ConnOutboundFilterA11y"] = ("出站筛选", "Outbound filter"),
-        ["ConnColInbound"] = ("入站与协议", "Inbound"),
-        ["ConnColOutboundGroup"] = ("出站策略组", "Outbound group"),
-        ["ConnColStart"] = ("建立时间", "Started"),
-        ["ConnColDuration"] = ("连接持续时长", "Duration"),
-        ["ConnColUploadRate"] = ("上传速度", "Upload"),
-        ["ConnColDownloadRate"] = ("下载速度", "Download"),
-        ["ConnColUploadTotal"] = ("上传总流量", "Uploaded"),
-        ["ConnColDownloadTotal"] = ("下载总流量", "Downloaded"),
-        ["ConnColTrafficTotal"] = ("累计上下行流量", "Total traffic"),
-        ["ConnColSpeedTotal"] = ("实时上下行速度", "Current speed"),
-        ["ConnCloseA11y"] = ("关闭连接", "Close connection"),
-        ["ConnEmptyFiltered"] = ("没有匹配的连接", "No matching connections"),
-        ["ConnEmpty"] = ("暂无活动连接", "No active connections"),
-        ["LogsSearchPlaceholder"] = ("搜索日志内容、规则或节点...", "Search log text, rules or nodes..."),
-        ["LogsSearchA11y"] = ("日志搜索", "Log search"),
-        ["LogsLevelA11y"] = ("日志级别筛选", "Log level filter"),
-        ["LogsLevelAll"] = ("全部级别", "All levels"),
-        ["LogsLevelInfoUp"] = ("仅 Info 及以上", "Info and above"),
-        ["LogsLevelWarnUp"] = ("仅 Warning 及以上", "Warning and above"),
-        ["LogsLevelError"] = ("仅 Error", "Error only"),
-        ["LogsAutoScroll"] = ("自动滚动", "Auto scroll"),
-        ["LogsCopyAllA11y"] = ("复制全部日志", "Copy all logs"),
-        ["LogsCopy"] = ("复制", "Copy"),
-        ["LogsExportA11y"] = ("导出日志", "Export logs"),
-        ["LogsExport"] = ("导出文件", "Export"),
-        ["LogsClearA11y"] = ("清空日志", "Clear logs"),
-        ["LogsClear"] = ("清空", "Clear"),
-        ["LogsEmpty"] = ("暂无日志", "No logs yet"),
-        ["SetSectionStartup"] = ("启动与后台", "Startup & Background"),
-        ["SetSectionGeneral"] = ("通用与网络", "General & Network"),
-        ["SetSectionTun"] = ("TUN 虚拟网卡设置", "TUN Settings"),
-        ["SetSectionBackup"] = ("备份与恢复", "Backup & Restore"),
-        ["SetSectionAdvanced"] = ("高级与目录", "Advanced"),
-        ["SetLanguageLabel"] = ("语言 / Language", "Language"),
-        ["SetLanguageHint"] = ("切换后立即生效，无需重启", "Applies immediately, no restart needed"),
-        ["SetLanguageChinese"] = ("简体中文", "简体中文"),
-        ["SetLanguageEnglish"] = ("English", "English"),
-        ["SetAppearance"] = ("外观主题", "Theme"),
-        ["SetThemeSystem"] = ("跟随系统", "System"),
-        ["SetThemeLight"] = ("浅色", "Light"),
-        ["SetThemeDark"] = ("深色", "Dark"),
-        ["SetAutoStartApp"] = ("开机自动启动", "Launch at sign-in"),
-        ["SetAutoStartAppHint"] = ("登录 Windows 后自动启动客户端", "Start the app automatically after you sign in to Windows."),
-        ["SetSilentTray"] = ("自启时静默驻留托盘", "Start silently in tray"),
-        ["SetSilentTrayHint"] = ("开机启动时不显示主窗口，直接缩到托盘", "Do not show the main window at startup; go straight to the tray."),
-        ["SetAutoStartCore"] = ("打开软件时自动启动内核", "Start core on launch"),
-        ["SetAutoStartCoreHint"] = ("客户端启动后自动拉起 sing-box", "Bring up sing-box automatically when the app starts."),
-        ["SetCloseToTray"] = ("关闭主窗口时隐藏到系统托盘", "Close to tray"),
-        ["SetCloseToTrayHint"] = ("关闭时保持后台运行；从托盘菜单「彻底退出」才会真正结束", "Keeps running in the background; use \"Exit\" in the tray menu to really quit."),
-        ["SetLightweight"] = ("后台轻量模式", "Background lightweight mode"),
-        ["SetLightweightHint"] = ("隐藏到系统托盘达到指定时间后，自动暂停 UI 遥测轮询、释放非活动页面缓存并压缩进程内存工作集", "After the window stays hidden in the tray for the given time, UI telemetry polling pauses, inactive page caches are released and the working set is trimmed."),
-        ["SetLightweightDelayA11y"] = ("轻量模式触发时间", "Lightweight mode delay"),
-        ["SetAutoStartAppAdminHint"] = ("当前非管理员，仅创建普通权限自启；若需开机自动开启 TUN，请先提权后再开启此开关。", "Running without administrator rights, so auto-start uses normal privileges. To start TUN at boot, elevate first and then enable this switch."),
-        ["SetIpv6"] = ("启用 IPv6 支持", "Enable IPv6"),
-        ["SetIpv6Hint"] = ("控制 DNS 解析策略与 TUN 虚拟网卡的 IPv6 双栈支持（修改后若内核正在运行将自动重启生效）", "Controls the DNS strategy and IPv6 dual-stack support for the TUN adapter (the core restarts automatically if it is running)."),
-        ["SetUnifiedDelay"] = ("统一延迟测试", "Unified latency test"),
-        ["SetUnifiedDelayHint"] = ("开启后将连续进行两次延迟测试并取第二次结果，消除不同协议首次连接握手带来的延迟偏差", "Runs two latency probes and keeps the second result, removing first-connection handshake bias between protocols."),
-        ["SetSpeedTestUrl"] = ("节点测速地址", "Latency test URL"),
-        ["SetSpeedTestUrlHint"] = ("用于策略组「一键测速」的探测地址，需返回 2xx", "Probe URL used by \"Test Latency\"; it must return 2xx."),
-        ["SetAutoTestDelay"] = ("后台自动检测延迟", "Auto latency test"),
-        ["SetAutoTestDelayHint"] = ("内核运行期间按固定周期静默重测策略组延迟，并按当前排序规则刷新顺序", "Silently re-tests group latency on a fixed interval while the core runs and re-applies the current sort order."),
-        ["SetAutoTestIntervalA11y"] = ("自动测速间隔", "Auto test interval"),
-        ["SetTunMtuHint"] = ("默认 9000，链路异常时可尝试降到 1500", "Defaults to 9000; lower it to 1500 if the link misbehaves."),
-        ["SetTunInterface"] = ("网卡名称", "Interface name"),
-        ["SetTunInterfaceHint"] = ("写入 interface_name，留空则由内核自动命名", "Written to interface_name; leave empty to let the core pick a name."),
-        ["SetTunInterfaceA11y"] = ("TUN 网卡名称", "TUN interface name"),
-        ["SetTunStack"] = ("网络栈", "Network stack"),
-        ["SetTunStackHint"] = ("system 走系统协议栈，gvisor 兼容性更好，mixed 由内核自动选择", "system uses the OS stack, gvisor is more compatible, mixed lets the core decide."),
-        ["SetTunStackA11y"] = ("TUN 网络栈", "TUN network stack"),
-        ["SetTunAutoRoute"] = ("自动配置路由", "Auto route"),
-        ["SetTunAutoRouteHint"] = ("auto_route，接管系统路由表", "auto_route: takes over the system routing table."),
-        ["SetTunAutoRouteA11y"] = ("TUN 自动配置路由", "TUN auto route"),
-        ["SetTunStrictRoute"] = ("严格路由", "Strict route"),
-        ["SetTunStrictRouteHint"] = ("strict_route，防止流量绕过 TUN 造成泄漏", "strict_route: prevents traffic from bypassing the TUN adapter."),
-        ["SetTunStrictRouteA11y"] = ("TUN 严格路由", "TUN strict route"),
-        ["SetTunApply"] = ("应用并重启 TUN", "Apply and restart TUN"),
-        ["SetTunApplyHint"] = ("内核正以 TUN 运行时，点右侧按钮会按新参数热重启。", "When the core is running with TUN, the button on the right hot-restarts it with the new settings."),
-        ["SetAppliesImmediately"] = ("修改后立即生效", "Applies immediately"),
-        ["SetCoreVersion"] = ("sing-box 内核版本", "sing-box version"),
-        ["SetCoreDirectory"] = ("配置与内核目录", "Config & core directory"),
-        ["SetCoreDirectoryHint"] = ("config.json、sing-box.exe 与运行配置都在这里", "config.json, sing-box.exe and the runtime config live here."),
-        ["SetOpenDirectory"] = ("打开目录", "Open folder"),
-        ["SetRuleSets"] = ("规则集（Rule-sets）管理与更新", "Rule-sets"),
-        ["SetRuleSetsAutoUpdate"] = ("自动更新", "Auto update"),
-        ["SetRuleSetsAutoUpdateA11y"] = ("自动更新规则集", "Auto update rule-sets"),
-        ["SetRuleSetsUpdateAll"] = ("立即更新全部", "Update All"),
-        ["SetRuleSetsUpdateAllA11y"] = ("立即更新全部规则集", "Update all rule-sets"),
-        ["SetRuleSetsUrl"] = ("规则集下载地址", "Rule-set base URL"),
-        ["SetRuleSetsUrlPlaceholder"] = ("规则集下载地址模板，支持 {category} {short} {name} {file}", "Rule-set URL template; supports {category} {short} {name} {file}"),
-        ["SetRuleSetsUrlReset"] = ("恢复默认规则集地址", "Restore default rule-set URL"),
-        ["SetRuleSetsList"] = ("查看规则集文件列表", "Show rule-set files"),
-        ["SetBackupHint"] = ("备份包含客户端设置、全部订阅配置与拓展配置（不含内核程序与缓存）", "Backups contain app settings, all profiles and mixin configs (no core binary or cache)."),
-        ["SetExportBackup"] = ("导出本地备份", "Export Backup"),
-        ["SetRestoreLocal"] = ("从本地备份恢复", "Restore Local"),
-        ["SetAutoWebDav"] = ("启动时自动 WebDAV 备份", "Auto WebDAV backup on start"),
-        ["SetAutoWebDavHint"] = ("每次启动后在后台静默上传一次，失败只记日志不打扰", "Uploads once in the background after each start; failures are only logged."),
-        ["SetWebDavUrl"] = ("WebDAV 地址", "WebDAV URL"),
-        ["SetWebDavUrlPlaceholder"] = ("WebDAV 地址（https://dav.jianguoyun.com/dav/SingBoxBackup/）", "WebDAV URL (https://dav.jianguoyun.com/dav/SingBoxBackup/)"),
-        ["SetWebDavUser"] = ("WebDAV 用户名", "WebDAV username"),
-        ["SetWebDavPassword"] = ("WebDAV 密码", "WebDAV password"),
-        ["SetTestConnection"] = ("测试连接", "Test"),
-        ["SetTestConnectionA11y"] = ("测试 WebDAV 连接", "Test WebDAV connection"),
-        ["SetWebDavBackupNow"] = ("立即 WebDAV 备份", "Backup Now"),
-        ["SetRestoreWebDav"] = ("从 WebDAV 恢复", "Restore from WebDAV"),
-        ["SetRestoreConfirm"] = ("恢复备份将覆盖当前的客户端设置、所有订阅及拓展配置，是否继续？", "Restoring a backup overwrites the current app settings, all profiles and mixin configs. Continue?"),
-        ["SetRestoreConfirmButton"] = ("确认恢复", "Restore"),
-        ["SetBackupFileType"] = ("备份包", "Backup archive"),
-        ["ConnCardTitle"] = ("网络连通性与出口信息", "Connectivity & Exit IP"),
-        ["ConnExitIp"] = ("出口 IP", "Exit IP"),
-        ["ConnRegionIsp"] = ("地区 / 运营商", "Region / ISP"),
-        ["ConnChecking"] = ("检测中…", "Checking…"),
-        ["ConnRecheck"] = ("立即检测", "Check now"),
-        ["ConnShowIp"] = ("显示 IP", "Show IP"),
-        ["ConnHideIp"] = ("隐藏 IP", "Hide IP"),
-        ["ConnCopyIp"] = ("复制 IP", "Copy IP"),
-        ["ConnNotConnected"] = ("未连接", "Not connected"),
-        ["ConnCoreStopped"] = ("内核未启动", "Core is not running"),
-        ["ConnFailed"] = ("检测失败", "Check failed"),
-        ["ConnTimeout"] = ("超时", "Timeout"),
-        ["ConnViaProxy"] = ("经本地代理通道", "Via local proxy"),
-        ["ConnViaDirect"] = ("直连探测", "Direct connection"),
-        ["ConnCopied"] = ("已复制出口 IP", "Exit IP copied"),
-        ["ConnUpdated"] = ("双通道已更新", "Both channels updated"),
-        ["ConnPartial"] = ("部分通道未返回", "Partial result"),
-        ["ConnDirectTitle"] = ("国内直连", "Direct (No Proxy)"),
-        ["ConnProxyTitle"] = ("代理出口", "Proxy Exit"),
-        ["ConnDirectTag"] = ("不经代理", "No proxy"),
-        ["ConnProxyTag"] = ("经代理", "Via proxy"),
-        ["ConnGlobalTunNote"] = ("全局 TUN：直连流量也由内核路由", "Global TUN: direct traffic is routed by the core"),
-        ["ConnProxyUnavailable"] = ("内核未运行，未探测", "Core not running, not probed"),
-        ["ConnUnknownRegion"] = ("未知地区", "Unknown region"),
-        ["ConnNoIp"] = ("--", "--"),
-        ["ConnIpMaskA11y"] = ("切换 IP 显示", "Toggle IP visibility"),
-        ["ConnLatencyA11y"] = ("连通性延迟", "Connectivity latency"),
-        ["ConnGoogle"] = ("Google", "Google"),
-        ["ConnGithub"] = ("GitHub", "GitHub"),
-        ["ConnCloudflare"] = ("Cloudflare", "Cloudflare"),
-        ["SingBoxVersion"] = ("sing-box 版本", "sing-box version"),
-        ["KernelCardTitle"] = ("sing-box 内核版本", "sing-box Kernel"),
-        ["KernelCurrentVersion"] = ("当前版本", "Current version"),
-        ["KernelCheckUpdate"] = ("检查更新", "Check for updates"),
-        ["KernelUpdateNow"] = ("立即更新", "Update now"),
-        ["KernelChangelog"] = ("查看更新日志", "View changelog"),
-        ["KernelUpToDate"] = ("已是最新版本", "Up to date"),
-        ["KernelNotInstalled"] = ("未安装", "Not installed"),
-        ["KernelChecking"] = ("正在检查更新…", "Checking for updates…"),
-        ["KernelCheckFailed"] = ("检查更新失败", "Update check failed"),
-        ["KernelNotChecked"] = ("尚未检查更新", "Not checked yet"),
-        ["KernelDownloading"] = ("正在下载内核…", "Downloading core…"),
-        ["KernelInstalling"] = ("正在替换内核…", "Replacing core…"),
-        ["KernelRestarting"] = ("正在重启内核…", "Restarting core…"),
-        ["KernelUpdated"] = ("内核已更新", "Core updated"),
-        ["KernelUpdateFailed"] = ("更新失败", "Update failed"),
-        ["KernelRolledBack"] = ("已回滚到旧内核", "Rolled back to previous core"),
-        ["KernelNoAsset"] = ("未找到当前架构的发行包", "No release asset for this architecture"),
-        ["KernelLightweightBlocked"] = ("后台轻量模式下不自动检查更新", "No automatic update check in lightweight mode"),
-        ["KernelUpdateHint"] = ("更新会短暂停机换核，内核运行中会自动恢复连接", "Updating briefly stops the core; connections resume automatically"),
-        ["KernelUpdateConfirmTitle"] = ("更新内核", "Update core"),
-        ["KernelUpdateConfirm"] = ("将下载并替换 Core\\sing-box.exe，是否继续？", "Download and replace Core\\sing-box.exe. Continue?"),
-        ["KernelAssetSize"] = ("下载大小", "Download size"),
-        ["KernelValidateFailed"] = ("新内核预校验失败，已中止更新", "New core failed pre-validation; update aborted"),
-        ["PickerAllFiles"] = ("所有文件 (*.*)", "All files (*.*)"),
-        ["PickerOpenTitle"] = ("选择文件", "Select a file"),
-        ["PickerSaveTitle"] = ("保存文件", "Save file"),
-        ["PickerFailedTitle"] = ("文件对话框打开失败", "File dialog failed"),
-        ["ProfilesImportFailedTitle"] = ("导入失败", "Import failed"),
-        ["ProfilesMixinReload"] = ("重新读取文件", "Reload from disk"),
-        ["AboutCardTitle"] = ("关于", "About"),
-        ["AboutGitHub"] = ("GitHub 主页", "GitHub"),
-        ["AboutCheckUpdate"] = ("检查更新", "Check for updates"),
-        ["AboutChecking"] = ("正在检查更新…", "Checking for updates…"),
-        ["AboutDownload"] = ("前往下载", "Download"),
-        ["AboutAutoCheck"] = ("自动检查更新", "Automatically check for updates"),
-        ["AboutAutoCheckHint"] = ("启动应用时自动检测客户端新版本", "Automatically check for new client releases on startup"),
-        ["AboutNotChecked"] = ("尚未检查更新", "Not checked yet"),
-        ["AboutUpToDate"] = ("已是最新版本", "Up to date"),
-        ["AboutCheckFailed"] = ("检查更新失败", "Update check failed"),
-        ["AboutLightweightBlocked"] = ("后台轻量模式下不自动检查更新", "No automatic update check in lightweight mode"),
-        ["StatusRunningProxy"] = ("运行中 (系统代理)", "Running (System Proxy)"),
-        ["StatusRunningTun"] = ("运行中 (TUN)", "Running (TUN)"),
-        ["StatusRunningBoth"] = ("运行中 (系统代理 + TUN)", "Running (System Proxy + TUN)"),
-        ["HomeSwitchHint"] = ("开启任一开关即启动内核，全部关闭即停止内核", "Turn on either switch to start the core; turn both off to stop it"),
+        ["NavOverview"] = ("概览", "概覽", "Overview"),
+        ["NavProxies"] = ("节点策略", "節點策略", "Proxies"),
+        ["NavConnections"] = ("活动连接", "作用中連線", "Connections"),
+        ["NavLogs"] = ("运行日志", "執行日誌", "Logs"),
+        ["NavProfiles"] = ("订阅管理", "訂閱管理", "Profiles"),
+        ["NavSettings"] = ("设置", "設定", "Settings"),
+        ["SidebarMemory"] = ("内存", "記憶體", "Mem"),
+        ["TrayShowWindow"] = ("显示主界面", "顯示主視窗", "Show Window"),
+        ["TrayStartCore"] = ("启动内核", "啟動核心", "Start Core"),
+        ["TrayStopCore"] = ("停止内核", "停止核心", "Stop Core"),
+        ["TrayExit"] = ("彻底退出", "結束程式", "Exit"),
+        ["TrayModeRule"] = ("规则 (Rule)", "規則 (Rule)", "Rule"),
+        ["TrayModeGlobal"] = ("全局 (Global)", "全域 (Global)", "Global"),
+        ["TrayModeDirect"] = ("直连 (Direct)", "直連 (Direct)", "Direct"),
+        ["CommonOk"] = ("确定", "確定", "OK"),
+        ["CommonCancel"] = ("取消", "取消", "Cancel"),
+        ["CommonSave"] = ("保存", "儲存", "Save"),
+        ["CommonDelete"] = ("删除", "刪除", "Delete"),
+        ["CommonRestoreDefault"] = ("恢复默认", "恢復預設", "Restore Default"),
+        ["CommonMinutes1"] = ("1 分钟", "1 分鐘", "1 min"),
+        ["CommonMinutes3"] = ("3 分钟", "3 分鐘", "3 min"),
+        ["CommonMinutes5"] = ("5 分钟", "5 分鐘", "5 min"),
+        ["CommonMinutes10"] = ("10 分钟", "10 分鐘", "10 min"),
+        ["CommonMinutes15"] = ("15 分钟", "15 分鐘", "15 min"),
+        ["CommonMinutes30"] = ("30 分钟", "30 分鐘", "30 min"),
+        ["CommonMinutes60"] = ("60 分钟", "60 分鐘", "60 min"),
+        ["CommonHour1"] = ("每 1 小时", "每 1 小時", "Every hour"),
+        ["CommonHour6"] = ("每 6 小时", "每 6 小時", "Every 6 hours"),
+        ["CommonHour12"] = ("每 12 小时", "每 12 小時", "Every 12 hours"),
+        ["CommonHour24"] = ("每 24 小时", "每 24 小時", "Every 24 hours"),
+        ["CommonNever"] = ("不自动更新", "不自動更新", "Never"),
+        ["StatusRunning"] = ("运行中", "執行中", "Running"),
+        ["StatusStopped"] = ("未运行", "未執行", "Stopped"),
+        ["HomeManageProfiles"] = ("切换/管理订阅", "切換／管理訂閱", "Manage Profiles"),
+        ["HomeToggleCore"] = ("启停 sing-box 内核", "啟停 sing-box 核心", "Start or stop the sing-box core"),
+        ["HomeCurrentProfile"] = ("当前订阅", "目前訂閱", "Current Profile"),
+        ["HomeUpdateProfile"] = ("更新订阅", "更新訂閱", "Update"),
+        ["HomeUpdatedAt"] = ("更新时间", "更新時間", "Updated"),
+        ["HomeExpiresAt"] = ("到期时间", "到期時間", "Expires"),
+        ["HomeUsedTotal"] = ("已用 / 总流量", "已用 / 總流量", "Used / Total"),
+        ["HomeUsageA11y"] = ("订阅流量使用比例", "訂閱流量使用比例", "Subscription usage"),
+        ["HomeRemoteProfile"] = ("在线订阅", "線上訂閱", "Remote"),
+        ["HomeLocalProfile"] = ("本地配置", "本機設定", "Local"),
+        ["HomeTunAdminHint"] = ("TUN 需要管理员权限，否则内核无法创建网卡。", "TUN 需要系統管理員權限，否則核心無法建立網路卡。", "Administrator privileges are required for TUN mode, otherwise the core cannot create the adapter."),
+        ["HomeRestartAsAdmin"] = ("以管理员身份重启（TUN 必需）", "以系統管理員身分重新啟動（TUN 必需）", "Restart as Admin"),
+        ["HomeDismiss"] = ("关闭提示", "關閉提示", "Dismiss"),
+        ["HomeAppIcon"] = ("应用图标", "應用程式圖示", "Application icon"),
+        ["HomeProxyMode"] = ("代理模式", "代理模式", "Proxy Mode"),
+        ["HomeProxyModeHint"] = ("运行中切换立即生效", "執行中切換立即生效", "Applies immediately while running"),
+        ["HomeModeRule"] = ("规则", "規則", "Rule"),
+        ["HomeModeGlobal"] = ("全局", "全域", "Global"),
+        ["HomeModeDirect"] = ("直连", "直連", "Direct"),
+        ["HomeModeRuleA11y"] = ("规则模式", "規則模式", "Rule mode"),
+        ["HomeModeGlobalA11y"] = ("全局模式", "全域模式", "Global mode"),
+        ["HomeModeDirectA11y"] = ("直连模式", "直連模式", "Direct mode"),
+        ["HomeNetworkSettings"] = ("网络设置", "網路設定", "Network Settings"),
+        ["HomeSystemProxy"] = ("系统代理", "系統代理", "System Proxy"),
+        ["HomeSystemProxyA11y"] = ("启用系统代理", "啟用系統代理", "Enable system proxy"),
+        ["HomeTunMode"] = ("TUN 模式", "TUN 模式", "TUN Mode"),
+        ["HomeTunModeA11y"] = ("启用 TUN 模式", "啟用 TUN 模式", "Enable TUN mode"),
+        ["ProxiesRefresh"] = ("刷新节点", "重新整理節點", "Refresh"),
+        ["ProxiesTestLatency"] = ("一键测速", "一鍵測速", "Test Latency"),
+        ["ProxiesTesting"] = ("测速中", "測速中", "Testing"),
+        ["ProxiesSortDefault"] = ("排序: 默认", "排序: 預設", "Sort: Default"),
+        ["ProxiesSortDelay"] = ("排序: 延迟", "排序: 延遲", "Sort: Delay"),
+        ["ProxiesSortName"] = ("排序: 名称", "排序: 名稱", "Sort: Name"),
+        ["ProxiesToggleSort"] = ("切换升序 / 降序", "切換遞增 / 遞減", "Toggle ascending / descending"),
+        ["ProxiesToggleSortA11y"] = ("切换升降序", "切換排序方向", "Toggle sort order"),
+        ["ProxiesClickCardHint"] = ("点击卡片切换节点", "點選卡片切換節點", "Click a card to switch node"),
+        ["ProxiesStartCoreFirst"] = ("请先在「概览与日志」中启动内核", "請先在「概覽」頁啟動核心", "Start the core on the Overview page first"),
+        ["ProfilesNewName"] = ("订阅名称", "訂閱名稱", "Profile name"),
+        ["ProfilesNewNameA11y"] = ("新订阅名称", "新訂閱名稱", "New profile name"),
+        ["ProfilesNewUrl"] = ("订阅链接（https://...）", "訂閱連結（https://...）", "Subscription URL (https://...)"),
+        ["ProfilesNewUrlA11y"] = ("新订阅链接", "新訂閱連結", "New subscription URL"),
+        ["ProfilesImportRemote"] = ("导入在线订阅", "匯入線上訂閱", "Import Remote"),
+        ["ProfilesImportLocal"] = ("导入本地文件", "匯入本機檔案", "Import Local File"),
+        ["ProfilesUpdateAll"] = ("更新全部订阅", "更新全部訂閱", "Update All"),
+        ["ProfilesUpdateNow"] = ("立即更新", "立即更新", "Update"),
+        ["ProfilesEnable"] = ("启用此订阅", "啟用此訂閱", "Enable this profile"),
+        ["ProfilesInUse"] = ("当前使用", "目前使用", "In use"),
+        ["ProfilesRenameEdit"] = ("重命名/编辑", "重新命名／編輯", "Rename / Edit"),
+        ["ProfilesInterval"] = ("定时更新", "定時更新", "Auto update"),
+        ["ProfilesIntervalA11y"] = ("定时更新周期", "定時更新週期", "Update interval"),
+        ["ProfilesMixinTitle"] = ("全局拓展配置（Mixin）", "全域擴充設定（Mixin）", "Global Mixin"),
+        ["ProfilesPreMixin"] = ("全局前置拓展", "全域前置擴充", "Pre-mixin"),
+        ["ProfilesPostMixin"] = ("全局后置拓展", "全域後置擴充", "Post-mixin"),
+        ["ProfilesPreMixinHint"] = ("覆盖订阅默认字段，并将规则/节点前置插入（高优先级抢占）", "覆寫訂閱預設欄位，並將規則／節點前置插入（高優先順序搶占）", "Overrides subscription fields and prepends rules / nodes (higher priority)."),
+        ["ProfilesPostMixinHint"] = ("在订阅配置末尾追加自定义规则、规则集或自建节点", "在訂閱設定尾端附加自訂規則、規則集或自建節點", "Appends custom rules, rule-sets or nodes to the end of the subscription config."),
+        ["ProfilesEditPreJson"] = ("编辑前置 JSON", "編輯前置 JSON", "Edit pre-mixin JSON"),
+        ["ProfilesEditPostJson"] = ("编辑后置 JSON", "編輯後置 JSON", "Edit post-mixin JSON"),
+        ["ProfilesEnablePreA11y"] = ("启用全局前置拓展", "啟用全域前置擴充", "Enable pre-mixin"),
+        ["ProfilesEnablePostA11y"] = ("启用全局后置拓展", "啟用全域後置擴充", "Enable post-mixin"),
+        ["ProfilesEditTitle"] = ("编辑订阅", "編輯訂閱", "Edit Profile"),
+        ["ProfilesDeleteTitle"] = ("删除订阅", "刪除訂閱", "Delete Profile"),
+        ["ProfilesPreMixinJson"] = ("前置拓展 JSON", "前置擴充 JSON", "Pre-mixin JSON"),
+        ["ProfilesPostMixinJson"] = ("后置拓展 JSON", "後置擴充 JSON", "Post-mixin JSON"),
+        ["ProfilesOpenWithEditor"] = ("用系统默认编辑器打开文件", "以系統預設編輯器開啟檔案", "Open with the system default editor"),
+        ["ProfilesEditPreMixinTitle"] = ("编辑全局前置拓展", "編輯全域前置擴充", "Edit Global Pre-mixin"),
+        ["ProfilesEditPostMixinTitle"] = ("编辑全局后置拓展", "編輯全域後置擴充", "Edit Global Post-mixin"),
+        ["ProfilesLocalUrlReadonly"] = ("本地配置不可修改链接", "本機設定不可修改連結", "A local profile's URL cannot be changed"),
+        ["ConnPause"] = ("暂停刷新", "暫停更新", "Pause"),
+        ["ConnResume"] = ("继续刷新", "繼續更新", "Resume"),
+        ["ConnShowColumns"] = ("显示参数", "顯示欄位", "Columns"),
+        ["ConnCloseAll"] = ("全部断开", "全部中斷", "Close All"),
+        ["ConnSortByA11y"] = ("排序维度", "排序依據", "Sort by"),
+        ["ConnSearchA11y"] = ("连接搜索", "連線搜尋", "Connection search"),
+        ["ConnSearchPlaceholder"] = ("搜索 域名 / IP / 进程 / 规则 / 出站", "搜尋網域 / IP / 處理程序 / 規則 / 出站", "Search host / IP / process / rule / outbound"),
+        ["ConnColHost"] = ("目标域名", "目標網域", "Host"),
+        ["ConnColDestinationIp"] = ("目标 IP 地址", "目標 IP 位址", "Destination IP"),
+        ["ConnColProcess"] = ("进程名称", "處理程序名稱", "Process"),
+        ["ConnColRule"] = ("命中路由规则", "命中路由規則", "Rule"),
+        ["ConnColChain"] = ("出站节点链路", "出站節點鏈路", "Outbound chain"),
+        ["ConnOutboundFilterA11y"] = ("出站筛选", "出站篩選", "Outbound filter"),
+        ["ConnColInbound"] = ("入站与协议", "入站與協定", "Inbound"),
+        ["ConnColOutboundGroup"] = ("出站策略组", "出站策略群組", "Outbound group"),
+        ["ConnColStart"] = ("建立时间", "建立時間", "Started"),
+        ["ConnColDuration"] = ("连接持续时长", "連線持續時間", "Duration"),
+        ["ConnColUploadRate"] = ("上传速度", "上傳速度", "Upload"),
+        ["ConnColDownloadRate"] = ("下载速度", "下載速度", "Download"),
+        ["ConnColUploadTotal"] = ("上传总流量", "上傳總流量", "Uploaded"),
+        ["ConnColDownloadTotal"] = ("下载总流量", "下載總流量", "Downloaded"),
+        ["ConnColTrafficTotal"] = ("累计上下行流量", "累計上下行流量", "Total traffic"),
+        ["ConnColSpeedTotal"] = ("实时上下行速度", "即時上下行速度", "Current speed"),
+        ["ConnCloseA11y"] = ("关闭连接", "關閉連線", "Close connection"),
+        ["ConnEmptyFiltered"] = ("没有匹配的连接", "沒有符合條件的連線", "No matching connections"),
+        ["ConnEmpty"] = ("暂无活动连接", "目前沒有作用中連線", "No active connections"),
+        ["LogsSearchPlaceholder"] = ("搜索日志内容、规则或节点...", "搜尋日誌內容、規則或節點…", "Search log text, rules or nodes..."),
+        ["LogsSearchA11y"] = ("日志搜索", "日誌搜尋", "Log search"),
+        ["LogsLevelA11y"] = ("日志级别筛选", "日誌層級篩選", "Log level filter"),
+        ["LogsLevelAll"] = ("全部级别", "全部層級", "All levels"),
+        ["LogsLevelInfoUp"] = ("仅 Info 及以上", "僅 Info 及以上", "Info and above"),
+        ["LogsLevelWarnUp"] = ("仅 Warning 及以上", "僅 Warning 及以上", "Warning and above"),
+        ["LogsLevelError"] = ("仅 Error", "僅 Error", "Error only"),
+        ["LogsAutoScroll"] = ("自动滚动", "自動捲動", "Auto scroll"),
+        ["LogsCopyAllA11y"] = ("复制全部日志", "複製全部日誌", "Copy all logs"),
+        ["LogsCopy"] = ("复制", "複製", "Copy"),
+        ["LogsExportA11y"] = ("导出日志", "匯出日誌", "Export logs"),
+        ["LogsExport"] = ("导出文件", "匯出檔案", "Export"),
+        ["LogsClearA11y"] = ("清空日志", "清除日誌", "Clear logs"),
+        ["LogsClear"] = ("清空", "清除", "Clear"),
+        ["LogsEmpty"] = ("暂无日志", "目前沒有日誌", "No logs yet"),
+        ["SetSectionStartup"] = ("启动与后台", "啟動與背景", "Startup & Background"),
+        ["SetSectionGeneral"] = ("通用与网络", "一般與網路", "General & Network"),
+        ["SetSectionTun"] = ("TUN 虚拟网卡设置", "TUN 虛擬網路卡設定", "TUN Settings"),
+        ["SetSectionBackup"] = ("备份与恢复", "備份與還原", "Backup & Restore"),
+        ["SetSectionAdvanced"] = ("高级与目录", "進階與目錄", "Advanced"),
+        ["SetLanguageLabel"] = ("语言 / Language", "語言 / Language", "Language"),
+        ["SetLanguageHint"] = ("切换后立即生效，无需重启", "切換後立即生效，無需重新啟動", "Applies immediately, no restart needed"),
+        ["SetLanguageSystem"] = ("跟随系统", "跟隨系統", "System"),
+        ["SetLanguageChinese"] = ("简体中文", "简体中文", "简体中文"),
+        ["SetLanguageTraditionalChinese"] = ("繁體中文", "繁體中文", "繁體中文"),
+        ["SetLanguageEnglish"] = ("English", "English", "English"),
+        ["SetAppearance"] = ("外观主题", "外觀主題", "Theme"),
+        ["SetThemeSystem"] = ("跟随系统", "跟隨系統", "System"),
+        ["SetThemeLight"] = ("浅色", "淺色", "Light"),
+        ["SetThemeDark"] = ("深色", "深色", "Dark"),
+        ["SetAutoStartApp"] = ("开机自动启动", "開機自動啟動", "Launch at sign-in"),
+        ["SetAutoStartAppHint"] = ("登录 Windows 后自动启动客户端", "登入 Windows 後自動啟動用戶端", "Start the app automatically after you sign in to Windows."),
+        ["SetSilentTray"] = ("自启时静默驻留托盘", "自啟時靜默常駐系統匣", "Start silently in tray"),
+        ["SetSilentTrayHint"] = ("开机启动时不显示主窗口，直接缩到托盘", "開機啟動時不顯示主視窗，直接縮小至系統匣", "Do not show the main window at startup; go straight to the tray."),
+        ["SetAutoStartCore"] = ("打开软件时自动启动内核", "開啟軟體時自動啟動核心", "Start core on launch"),
+        ["SetAutoStartCoreHint"] = ("客户端启动后自动拉起 sing-box", "用戶端啟動後自動啟動 sing-box", "Bring up sing-box automatically when the app starts."),
+        ["SetCloseToTray"] = ("关闭主窗口时隐藏到系统托盘", "關閉主視窗時隱藏至系統匣", "Close to tray"),
+        ["SetCloseToTrayHint"] = ("关闭时保持后台运行；从托盘菜单「彻底退出」才会真正结束", "關閉時保持背景執行；從系統匣選單點選「結束程式」才會真正結束", "Keeps running in the background; use \"Exit\" in the tray menu to really quit."),
+        ["SetLightweight"] = ("后台轻量模式", "背景輕量模式", "Background lightweight mode"),
+        ["SetLightweightHint"] = ("隐藏到系统托盘达到指定时间后，自动暂停 UI 遥测轮询、释放非活动页面缓存并压缩进程内存工作集", "隱藏至系統匣達指定時間後，自動暫停 UI 遙測輪詢、釋放非作用中頁面快取並壓縮處理程序記憶體工作集", "After the window stays hidden in the tray for the given time, UI telemetry polling pauses, inactive page caches are released and the working set is trimmed."),
+        ["SetLightweightDelayA11y"] = ("轻量模式触发时间", "輕量模式觸發時間", "Lightweight mode delay"),
+        ["SetAutoStartAppAdminHint"] = ("当前非管理员，仅创建普通权限自启；若需开机自动开启 TUN，请先提权后再开启此开关。", "目前非系統管理員，僅建立一般權限自啟；若需開機自動啟用 TUN，請先以管理員身分執行後再開啟此開關。", "Running without administrator rights, so auto-start uses normal privileges. To start TUN at boot, elevate first and then enable this switch."),
+        ["SetIpv6"] = ("启用 IPv6 支持", "啟用 IPv6 支援", "Enable IPv6"),
+        ["SetIpv6Hint"] = ("控制 DNS 解析策略与 TUN 虚拟网卡的 IPv6 双栈支持（修改后若内核正在运行将自动重启生效）", "控制 DNS 解析策略與 TUN 虛擬網路卡的 IPv6 雙堆疊支援（修改後若核心正在執行將自動重啟生效）", "Controls the DNS strategy and IPv6 dual-stack support for the TUN adapter (the core restarts automatically if it is running)."),
+        ["SetUnifiedDelay"] = ("统一延迟测试", "統一延遲測試", "Unified latency test"),
+        ["SetUnifiedDelayHint"] = ("开启后将连续进行两次延迟测试并取第二次结果，消除不同协议首次连接握手带来的延迟偏差", "開啟後將連續進行兩次延遲測試並取第二次結果，消除不同協定首次連線交握帶來的延遲偏差", "Runs two latency probes and keeps the second result, removing first-connection handshake bias between protocols."),
+        ["SetSpeedTestUrl"] = ("节点测速地址", "節點測速網址", "Latency test URL"),
+        ["SetSpeedTestUrlHint"] = ("用于策略组「一键测速」的探测地址，需返回 2xx", "用於策略群組「一鍵測速」的探測網址，需回傳 2xx", "Probe URL used by \"Test Latency\"; it must return 2xx."),
+        ["SetAutoTestDelay"] = ("后台自动检测延迟", "背景自動偵測延遲", "Auto latency test"),
+        ["SetAutoTestDelayHint"] = ("内核运行期间按固定周期静默重测策略组延迟，并按当前排序规则刷新顺序", "核心執行期間按固定週期靜默重測策略群組延遲，並依目前排序規則重新整理順序", "Silently re-tests group latency on a fixed interval while the core runs and re-applies the current sort order."),
+        ["SetAutoTestIntervalA11y"] = ("自动测速间隔", "自動測速間隔", "Auto test interval"),
+        ["SetTunMtuHint"] = ("默认 9000，链路异常时可尝试降到 1500", "預設 9000，連線異常時可嘗試調降至 1500", "Defaults to 9000; lower it to 1500 if the link misbehaves."),
+        ["SetTunInterface"] = ("网卡名称", "網路卡名稱", "Interface name"),
+        ["SetTunInterfaceHint"] = ("写入 interface_name，留空则由内核自动命名", "寫入 interface_name，留空則由核心自動命名", "Written to interface_name; leave empty to let the core pick a name."),
+        ["SetTunInterfaceA11y"] = ("TUN 网卡名称", "TUN 網路卡名稱", "TUN interface name"),
+        ["SetTunStack"] = ("网络栈", "網路堆疊", "Network stack"),
+        ["SetTunStackHint"] = ("system 走系统协议栈，gvisor 兼容性更好，mixed 由内核自动选择", "system 使用系統協定堆疊，gvisor 相容性較佳，mixed 由核心自動選擇", "system uses the OS stack, gvisor is more compatible, mixed lets the core decide."),
+        ["SetTunStackA11y"] = ("TUN 网络栈", "TUN 網路堆疊", "TUN network stack"),
+        ["SetTunAutoRoute"] = ("自动配置路由", "自動設定路由", "Auto route"),
+        ["SetTunAutoRouteHint"] = ("auto_route，接管系统路由表", "auto_route，接管系統路由表", "auto_route: takes over the system routing table."),
+        ["SetTunAutoRouteA11y"] = ("TUN 自动配置路由", "TUN 自動設定路由", "TUN auto route"),
+        ["SetTunStrictRoute"] = ("严格路由", "嚴格路由", "Strict route"),
+        ["SetTunStrictRouteHint"] = ("strict_route，防止流量绕过 TUN 造成泄漏", "strict_route，防止流量繞過 TUN 造成外洩", "strict_route: prevents traffic from bypassing the TUN adapter."),
+        ["SetTunStrictRouteA11y"] = ("TUN 严格路由", "TUN 嚴格路由", "TUN strict route"),
+        ["SetTunApply"] = ("应用并重启 TUN", "套用並重啟 TUN", "Apply and restart TUN"),
+        ["SetTunApplyHint"] = ("内核正以 TUN 运行时，点右侧按钮会按新参数热重启。", "核心正以 TUN 執行時，點選右側按鈕將依新參數重新啟動。", "When the core is running with TUN, the button on the right hot-restarts it with the new settings."),
+        ["SetAppliesImmediately"] = ("修改后立即生效", "修改後立即生效", "Applies immediately"),
+        ["SetCoreVersion"] = ("sing-box 内核版本", "sing-box 核心版本", "sing-box version"),
+        ["SetCoreDirectory"] = ("配置与内核目录", "設定與核心資料夾", "Config & core directory"),
+        ["SetCoreDirectoryHint"] = ("config.json、sing-box.exe 与运行配置都在这里", "config.json、sing-box.exe 與執行設定都在這裡", "config.json, sing-box.exe and the runtime config live here."),
+        ["SetOpenDirectory"] = ("打开目录", "開啟資料夾", "Open folder"),
+        ["SetRuleSets"] = ("规则集（Rule-sets）管理与更新", "規則集（Rule-sets）管理與更新", "Rule-sets"),
+        ["SetRuleSetsAutoUpdate"] = ("自动更新", "自動更新", "Auto update"),
+        ["SetRuleSetsAutoUpdateA11y"] = ("自动更新规则集", "自動更新規則集", "Auto update rule-sets"),
+        ["SetRuleSetsUpdateAll"] = ("立即更新全部", "立即更新全部", "Update All"),
+        ["SetRuleSetsUpdateAllA11y"] = ("立即更新全部规则集", "立即更新全部規則集", "Update all rule-sets"),
+        ["SetRuleSetsUrl"] = ("规则集下载地址", "規則集下載網址", "Rule-set base URL"),
+        ["SetRuleSetsUrlPlaceholder"] = ("规则集下载地址模板，支持 {category} {short} {name} {file}", "規則集下載網址範本，支援 {category} {short} {name} {file}", "Rule-set URL template; supports {category} {short} {name} {file}"),
+        ["SetRuleSetsUrlReset"] = ("恢复默认规则集地址", "恢復預設規則集網址", "Restore default rule-set URL"),
+        ["SetRuleSetsList"] = ("查看规则集文件列表", "檢視規則集檔案清單", "Show rule-set files"),
+        ["SetBackupHint"] = ("备份包含客户端设置、全部订阅配置与拓展配置（不含内核程序与缓存）", "備份包含用戶端設定、全部訂閱設定與擴充設定（不含核心程式與快取）", "Backups contain app settings, all profiles and mixin configs (no core binary or cache)."),
+        ["SetExportBackup"] = ("导出本地备份", "匯出本機備份", "Export Backup"),
+        ["SetRestoreLocal"] = ("从本地备份恢复", "從本機備份還原", "Restore Local"),
+        ["SetAutoWebDav"] = ("启动时自动 WebDAV 备份", "啟動時自動 WebDAV 備份", "Auto WebDAV backup on start"),
+        ["SetAutoWebDavHint"] = ("每次启动后在后台静默上传一次，失败只记日志不打扰", "每次啟動後於背景靜默上傳一次，失敗僅記錄日誌不打擾", "Uploads once in the background after each start; failures are only logged."),
+        ["SetWebDavUrl"] = ("WebDAV 地址", "WebDAV 網址", "WebDAV URL"),
+        ["SetWebDavUrlPlaceholder"] = ("WebDAV 地址（https://dav.jianguoyun.com/dav/SingBoxBackup/）", "WebDAV 網址（https://dav.jianguoyun.com/dav/SingBoxBackup/）", "WebDAV URL (https://dav.jianguoyun.com/dav/SingBoxBackup/)"),
+        ["SetWebDavUser"] = ("WebDAV 用户名", "WebDAV 使用者名稱", "WebDAV username"),
+        ["SetWebDavPassword"] = ("WebDAV 密码", "WebDAV 密碼", "WebDAV password"),
+        ["SetTestConnection"] = ("测试连接", "測試連線", "Test"),
+        ["SetTestConnectionA11y"] = ("测试 WebDAV 连接", "測試 WebDAV 連線", "Test WebDAV connection"),
+        ["SetWebDavBackupNow"] = ("立即 WebDAV 备份", "立即 WebDAV 備份", "Backup Now"),
+        ["SetRestoreWebDav"] = ("从 WebDAV 恢复", "從 WebDAV 還原", "Restore from WebDAV"),
+        ["SetRestoreConfirm"] = ("恢复备份将覆盖当前的客户端设置、所有订阅及拓展配置，是否继续？", "還原備份將覆寫目前的用戶端設定、所有訂閱及擴充設定，是否繼續？", "Restoring a backup overwrites the current app settings, all profiles and mixin configs. Continue?"),
+        ["SetRestoreConfirmButton"] = ("确认恢复", "確認還原", "Restore"),
+        ["SetBackupFileType"] = ("备份包", "備份封存檔", "Backup archive"),
+        ["ConnCardTitle"] = ("网络连通性与出口信息", "網路連通性與出口資訊", "Connectivity & Exit IP"),
+        ["ConnExitIp"] = ("出口 IP", "出口 IP", "Exit IP"),
+        ["ConnRegionIsp"] = ("地区 / 运营商", "地區 / 電信業者", "Region / ISP"),
+        ["ConnChecking"] = ("检测中…", "偵測中…", "Checking…"),
+        ["ConnRecheck"] = ("立即检测", "立即偵測", "Check now"),
+        ["ConnShowIp"] = ("显示 IP", "顯示 IP", "Show IP"),
+        ["ConnHideIp"] = ("隐藏 IP", "隱藏 IP", "Hide IP"),
+        ["ConnCopyIp"] = ("复制 IP", "複製 IP", "Copy IP"),
+        ["ConnNotConnected"] = ("未连接", "未連線", "Not connected"),
+        ["ConnCoreStopped"] = ("内核未启动", "核心未啟動", "Core is not running"),
+        ["ConnFailed"] = ("检测失败", "偵測失敗", "Check failed"),
+        ["ConnTimeout"] = ("超时", "逾時", "Timeout"),
+        ["ConnViaProxy"] = ("经本地代理通道", "經本機代理通道", "Via local proxy"),
+        ["ConnViaDirect"] = ("直连探测", "直連探測", "Direct connection"),
+        ["ConnCopied"] = ("已复制出口 IP", "已複製出口 IP", "Exit IP copied"),
+        ["ConnUpdated"] = ("双通道已更新", "雙通道已更新", "Both channels updated"),
+        ["ConnPartial"] = ("部分通道未返回", "部分通道未回傳", "Partial result"),
+        ["ConnDirectTitle"] = ("国内直连", "直連通道", "Direct (No Proxy)"),
+        ["ConnProxyTitle"] = ("代理出口", "代理出口", "Proxy Exit"),
+        ["ConnDirectTag"] = ("不经代理", "不經代理", "No proxy"),
+        ["ConnProxyTag"] = ("经代理", "經代理", "Via proxy"),
+        ["ConnGlobalTunNote"] = ("全局 TUN：直连流量也由内核路由", "全域 TUN：直連流量亦由核心路由", "Global TUN: direct traffic is routed by the core"),
+        ["ConnProxyUnavailable"] = ("内核未运行，未探测", "核心未執行，未探測", "Core not running, not probed"),
+        ["ConnUnknownRegion"] = ("未知地区", "未知地區", "Unknown region"),
+        ["ConnNoIp"] = ("--", "--", "--"),
+        ["ConnIpMaskA11y"] = ("切换 IP 显示", "切換 IP 顯示", "Toggle IP visibility"),
+        ["ConnLatencyA11y"] = ("连通性延迟", "連通性延遲", "Connectivity latency"),
+        ["ConnGoogle"] = ("Google", "Google", "Google"),
+        ["ConnGithub"] = ("GitHub", "GitHub", "GitHub"),
+        ["ConnCloudflare"] = ("Cloudflare", "Cloudflare", "Cloudflare"),
+        ["SingBoxVersion"] = ("sing-box 版本", "sing-box 版本", "sing-box version"),
+        ["KernelCardTitle"] = ("sing-box 内核版本", "sing-box 核心版本", "sing-box Kernel"),
+        ["KernelCurrentVersion"] = ("当前版本", "目前版本", "Current version"),
+        ["KernelCheckUpdate"] = ("检查更新", "檢查更新", "Check for updates"),
+        ["KernelUpdateNow"] = ("立即更新", "立即更新", "Update now"),
+        ["KernelChangelog"] = ("查看更新日志", "檢視更新日誌", "View changelog"),
+        ["KernelUpToDate"] = ("已是最新版本", "已是最新版本", "Up to date"),
+        ["KernelNotInstalled"] = ("未安装", "未安裝", "Not installed"),
+        ["KernelChecking"] = ("正在检查更新…", "正在檢查更新…", "Checking for updates…"),
+        ["KernelCheckFailed"] = ("检查更新失败", "檢查更新失敗", "Update check failed"),
+        ["KernelNotChecked"] = ("尚未检查更新", "尚未檢查更新", "Not checked yet"),
+        ["KernelDownloading"] = ("正在下载内核…", "正在下載核心…", "Downloading core…"),
+        ["KernelInstalling"] = ("正在替换内核…", "正在替換核心…", "Replacing core…"),
+        ["KernelRestarting"] = ("正在重启内核…", "正在重啟核心…", "Restarting core…"),
+        ["KernelUpdated"] = ("内核已更新", "核心已更新", "Core updated"),
+        ["KernelUpdateFailed"] = ("更新失败", "更新失敗", "Update failed"),
+        ["KernelRolledBack"] = ("已回滚到旧内核", "已回復至舊核心", "Rolled back to previous core"),
+        ["KernelNoAsset"] = ("未找到当前架构的发行包", "找不到目前架構的發行套件", "No release asset for this architecture"),
+        ["KernelLightweightBlocked"] = ("后台轻量模式下不自动检查更新", "背景輕量模式下不自動檢查更新", "No automatic update check in lightweight mode"),
+        ["KernelUpdateHint"] = ("更新会短暂停机换核，内核运行中会自动恢复连接", "更新將短暫中斷以替換核心，執行中會自動恢復連線", "Updating briefly stops the core; connections resume automatically"),
+        ["KernelUpdateConfirmTitle"] = ("更新内核", "更新核心", "Update core"),
+        ["KernelUpdateConfirm"] = ("将下载并替换 Core\\sing-box.exe，是否继续？", "將下載並替換 Core\\sing-box.exe，是否繼續？", "Download and replace Core\\sing-box.exe. Continue?"),
+        ["KernelAssetSize"] = ("下载大小", "下載大小", "Download size"),
+        ["KernelValidateFailed"] = ("新内核预校验失败，已中止更新", "新核心預先驗證失敗，已中止更新", "New core failed pre-validation; update aborted"),
+        ["PickerAllFiles"] = ("所有文件 (*.*)", "所有檔案 (*.*)", "All files (*.*)"),
+        ["PickerOpenTitle"] = ("选择文件", "選擇檔案", "Select a file"),
+        ["PickerSaveTitle"] = ("保存文件", "儲存檔案", "Save file"),
+        ["PickerFailedTitle"] = ("文件对话框打开失败", "檔案對話方塊開啟失敗", "File dialog failed"),
+        ["ProfilesImportFailedTitle"] = ("导入失败", "匯入失敗", "Import failed"),
+        ["ProfilesMixinReload"] = ("重新读取文件", "重新讀取檔案", "Reload from disk"),
+        ["AboutCardTitle"] = ("关于", "關於", "About"),
+        ["AboutGitHub"] = ("GitHub 主页", "GitHub 首頁", "GitHub"),
+        ["AboutCheckUpdate"] = ("检查更新", "檢查更新", "Check for updates"),
+        ["AboutChecking"] = ("正在检查更新…", "正在檢查更新…", "Checking for updates…"),
+        ["AboutDownload"] = ("前往下载", "前往下載", "Download"),
+        ["AboutAutoCheck"] = ("自动检查更新", "自動檢查更新", "Automatically check for updates"),
+        ["AboutAutoCheckHint"] = ("启动应用时自动检测客户端新版本", "啟動應用程式時自動檢查用戶端新版本", "Automatically check for new client releases on startup"),
+        ["AboutNotChecked"] = ("尚未检查更新", "尚未檢查更新", "Not checked yet"),
+        ["AboutUpToDate"] = ("已是最新版本", "已是最新版本", "Up to date"),
+        ["AboutCheckFailed"] = ("检查更新失败", "檢查更新失敗", "Update check failed"),
+        ["AboutLightweightBlocked"] = ("后台轻量模式下不自动检查更新", "背景輕量模式下不自動檢查更新", "No automatic update check in lightweight mode"),
+        ["StatusRunningProxy"] = ("运行中 (系统代理)", "執行中 (系統代理)", "Running (System Proxy)"),
+        ["StatusRunningTun"] = ("运行中 (TUN)", "執行中 (TUN)", "Running (TUN)"),
+        ["StatusRunningBoth"] = ("运行中 (系统代理 + TUN)", "執行中 (系統代理 + TUN)", "Running (System Proxy + TUN)"),
+        ["HomeSwitchHint"] = ("开启任一开关即启动内核，全部关闭即停止内核", "開啟任一開關即啟動核心，全部關閉即停止核心", "Turn on either switch to start the core; turn both off to stop it"),
     };
 
     /// <summary>所有词条名，切语言时逐个通知。</summary>
@@ -341,7 +385,7 @@ public sealed class LocalizationService : ObservableObject
         "LogsSearchPlaceholder", "LogsSearchA11y", "LogsLevelA11y", "LogsLevelAll", "LogsLevelInfoUp", "LogsLevelWarnUp",
         "LogsLevelError", "LogsAutoScroll", "LogsCopyAllA11y", "LogsCopy", "LogsExportA11y", "LogsExport",
         "LogsClearA11y", "LogsClear", "LogsEmpty", "SetSectionStartup", "SetSectionGeneral", "SetSectionTun",
-        "SetSectionBackup", "SetSectionAdvanced", "SetLanguageLabel", "SetLanguageHint", "SetLanguageChinese", "SetLanguageEnglish",
+        "SetSectionBackup", "SetSectionAdvanced", "SetLanguageLabel", "SetLanguageHint", "SetLanguageSystem", "SetLanguageChinese", "SetLanguageTraditionalChinese", "SetLanguageEnglish",
         "SetAppearance", "SetThemeSystem", "SetThemeLight", "SetThemeDark", "SetAutoStartApp", "SetAutoStartAppHint",
         "SetSilentTray", "SetSilentTrayHint", "SetAutoStartCore", "SetAutoStartCoreHint", "SetCloseToTray", "SetCloseToTrayHint",
         "SetLightweight", "SetLightweightHint", "SetLightweightDelayA11y", "SetAutoStartAppAdminHint", "SetIpv6", "SetIpv6Hint",
@@ -369,33 +413,118 @@ public sealed class LocalizationService : ObservableObject
         "StatusRunningProxy", "StatusRunningTun", "StatusRunningBoth", "HomeSwitchHint",
     ];
 
-    private string _currentLanguage = ChineseLanguage;
+    private string _languagePreference = SystemLanguage;
+    private string _currentLanguage = ResolveSystemLanguage();
 
     private LocalizationService()
     {
     }
 
-    /// <summary>当前语言：zh-CN 或 en-US。</summary>
+    /// <summary>用户选择的语言偏好：system / zh-CN / zh-TW / en-US。</summary>
+    public string LanguagePreference => _languagePreference;
+
+    /// <summary>当前实际生效语言：zh-CN / zh-TW / en-US。</summary>
     public string CurrentLanguage => _currentLanguage;
 
     public bool IsEnglish => string.Equals(_currentLanguage, EnglishLanguage, StringComparison.OrdinalIgnoreCase);
 
+    public bool IsTraditionalChinese => string.Equals(_currentLanguage, TraditionalChineseLanguage, StringComparison.OrdinalIgnoreCase);
+
     /// <summary>语言变化后触发，供 ViewModel 的拼接文案与托盘菜单刷新。</summary>
     public event EventHandler? LanguageChanged;
 
-    /// <summary>切换语言；语言没变时直接返回，避免无谓的全量刷新。</summary>
+    /// <summary>规范化语言偏好值为 system / zh-CN / zh-TW / en-US。</summary>
+    public static string NormalizePreference(string? language)
+    {
+        if (string.IsNullOrWhiteSpace(language))
+        {
+            return SystemLanguage;
+        }
+
+        var trimmed = language.Trim();
+        if (string.Equals(trimmed, SystemLanguage, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(trimmed, "auto", StringComparison.OrdinalIgnoreCase))
+        {
+            return SystemLanguage;
+        }
+
+        if (string.Equals(trimmed, EnglishLanguage, StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("en", StringComparison.OrdinalIgnoreCase))
+        {
+            return EnglishLanguage;
+        }
+
+        if (IsTraditionalCultureName(trimmed))
+        {
+            return TraditionalChineseLanguage;
+        }
+
+        if (string.Equals(trimmed, ChineseLanguage, StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("zh", StringComparison.OrdinalIgnoreCase))
+        {
+            return ChineseLanguage;
+        }
+
+        return SystemLanguage;
+    }
+
+    /// <summary>按给定偏好与系统区域解析实际生效语言（zh-CN / zh-TW / en-US）。</summary>
+    public static string ResolveLanguage(string? preference, CultureInfo? systemCulture = null)
+    {
+        var normalized = NormalizePreference(preference);
+        return string.Equals(normalized, SystemLanguage, StringComparison.Ordinal)
+            ? ResolveSystemLanguage(systemCulture)
+            : normalized;
+    }
+
+    /// <summary>按 Windows 系统 UI 语言决定默认显示语言：繁中地区 → zh-TW，其它中文 → zh-CN，其余 → en-US。</summary>
+    public static string ResolveSystemLanguage(CultureInfo? culture = null)
+    {
+        var ui = culture ?? CultureInfo.CurrentUICulture;
+        if (string.Equals(ui.TwoLetterISOLanguageName, "zh", StringComparison.OrdinalIgnoreCase))
+        {
+            return IsTraditionalCultureName(ui.Name) || IsTraditionalCultureName(ui.Parent.Name)
+                ? TraditionalChineseLanguage
+                : ChineseLanguage;
+        }
+
+        return EnglishLanguage;
+    }
+
+    private static bool IsTraditionalCultureName(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return false;
+        }
+
+        return name.Contains("Hant", StringComparison.OrdinalIgnoreCase)
+               || name.EndsWith("-TW", StringComparison.OrdinalIgnoreCase)
+               || name.EndsWith("-HK", StringComparison.OrdinalIgnoreCase)
+               || name.EndsWith("-MO", StringComparison.OrdinalIgnoreCase)
+               || string.Equals(name, "zh-CHT", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>切换语言；支持 system / zh-CN / zh-TW / en-US。</summary>
     public void SetLanguage(string? language)
     {
-        var normalized = string.Equals(language, EnglishLanguage, StringComparison.OrdinalIgnoreCase)
-            ? EnglishLanguage
-            : ChineseLanguage;
+        var preference = NormalizePreference(language);
+        var resolved = ResolveLanguage(preference);
 
-        if (string.Equals(normalized, _currentLanguage, StringComparison.Ordinal))
+        var prefChanged = !string.Equals(preference, _languagePreference, StringComparison.Ordinal);
+        _languagePreference = preference;
+
+        if (string.Equals(resolved, _currentLanguage, StringComparison.Ordinal))
         {
+            if (prefChanged)
+            {
+                OnPropertyChanged(nameof(LanguagePreference));
+            }
+
             return;
         }
 
-        _currentLanguage = normalized;
+        _currentLanguage = resolved;
 
         // 逐条通知：x:Bind 生成的是按属性名分派的 switch，空字符串不一定能命中，
         // 所以这里既发空串（覆盖支持"全部刷新"的实现）也逐条发一遍。
@@ -405,8 +534,10 @@ public sealed class LocalizationService : ObservableObject
             OnPropertyChanged(key);
         }
 
+        OnPropertyChanged(nameof(LanguagePreference));
         OnPropertyChanged(nameof(CurrentLanguage));
         OnPropertyChanged(nameof(IsEnglish));
+        OnPropertyChanged(nameof(IsTraditionalChinese));
 
         LanguageChanged?.Invoke(this, EventArgs.Empty);
     }
@@ -414,68 +545,129 @@ public sealed class LocalizationService : ObservableObject
     /// <summary>按词条名取当前语言文案，找不到时回退成 key 本身。</summary>
     public string T(string key)
     {
-        if (!Strings.TryGetValue(key, out var pair))
+        if (!Strings.TryGetValue(key, out var entry))
         {
             return key;
         }
 
-        return IsEnglish ? pair.En : pair.Zh;
+        return Pick(entry.Zh, entry.ZhHant, entry.En);
     }
 
     public string this[string key] => T(key);
 
     /// <summary>
-    /// 临时状态文案的双语取值。这类字符串只显示一次、不需要跟随语言实时刷新，
-    /// 与其为每句话都在词条表里占一行，不如就地给两种语言。
+    /// 临时状态文案的本地化取值。繁体中文模式下自动进行惯用词替换与简转繁，
+    /// 保证未单独手写三语的动态提示同样输出自然繁体，不混入简体字。
     /// </summary>
-    public string Say(string zh, string en) => IsEnglish ? en : zh;
+    public string Say(string zh, string en) => IsEnglish
+        ? en
+        : (IsTraditionalChinese ? ToTraditionalChinese(zh) : zh);
+
+    /// <summary>三语显式取值（简中 / 繁中 / 英文）。</summary>
+    public string Say(string zh, string zhHant, string en) => Pick(zh, zhHant, en);
+
+    private string Pick(string zh, string zhHant, string en) => IsEnglish
+        ? en
+        : (IsTraditionalChinese ? zhHant : zh);
+
+    /// <summary>将简体中文临时文案转换为繁体中文（词级惯用语优先 + Windows LCMapStringEx 兜底）。</summary>
+    public static string ToTraditionalChinese(string text)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return text;
+        }
+
+        var replaced = text;
+        foreach (var (simplified, traditional) in TraditionalTermReplacements)
+        {
+            if (replaced.Contains(simplified, StringComparison.Ordinal))
+            {
+                replaced = replaced.Replace(simplified, traditional, StringComparison.Ordinal);
+            }
+        }
+
+        try
+        {
+            var len = LCMapStringEx("zh-CN", LcMapTraditionalChinese, replaced, replaced.Length, null, 0, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+            if (len <= 0)
+            {
+                return replaced;
+            }
+
+            var buffer = new char[len];
+            var written = LCMapStringEx("zh-CN", LcMapTraditionalChinese, replaced, replaced.Length, buffer, buffer.Length, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+            return written > 0 ? new string(buffer, 0, written) : replaced;
+        }
+        catch (Exception)
+        {
+            return replaced;
+        }
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern int LCMapStringEx(
+        string? lpLocaleName,
+        uint dwMapFlags,
+        string lpSrcStr,
+        int cchSrc,
+        [Out] char[]? lpDestStr,
+        int cchDest,
+        IntPtr lpVersionInformation,
+        IntPtr lpReserved,
+        IntPtr sortHandle);
 
     // ==================== 带参数的拼接文案 ====================
 
-    public string LogCount(int count) => IsEnglish ? $"{count} entries" : $"共 {count} 条";
+    public string LogCount(int count) => Pick($"共 {count} 条", $"共 {count} 筆", $"{count} entries");
 
-    public string LogsCopied(int count) => IsEnglish ? $"Copied {count} entries" : $"已复制 {count} 条日志";
+    public string LogsCopied(int count) => Pick($"已复制 {count} 条日志", $"已複製 {count} 筆日誌", $"Copied {count} entries");
 
-    public string LogsCopyEmpty() => IsEnglish ? "No logs to copy" : "没有可复制的日志";
+    public string LogsCopyEmpty() => Pick("没有可复制的日志", "沒有可複製的日誌", "No logs to copy");
 
-    public string LogsCleared() => IsEnglish ? "Logs cleared" : "已清空日志";
+    public string LogsCleared() => Pick("已清空日志", "已清除日誌", "Logs cleared");
 
-    public string ConnectionsCount(int count) => IsEnglish ? $"Connections ({count})" : $"活动连接 ({count})";
+    public string ConnectionsCount(int count) => Pick($"活动连接 ({count})", $"作用中連線 ({count})", $"Connections ({count})");
 
-    public string AllOutbounds() => IsEnglish ? "All outbounds" : "全部出站";
+    public string AllOutbounds() => Pick("全部出站", "全部出站", "All outbounds");
 
-    public string RemainingDays(int days) => IsEnglish ? $"{days} days left" : $"剩余 {days} 天";
+    public string RemainingDays(int days) => Pick($"剩余 {days} 天", $"剩餘 {days} 天", $"{days} days left");
 
-    public string ExpiredOn(string date) => IsEnglish ? $"{date} (expired)" : $"{date}（已过期）";
+    public string ExpiredOn(string date) => Pick($"{date}（已过期）", $"{date}（已過期）", $"{date} (expired)");
 
-    public string ExpiresOn(string date, int days) => IsEnglish
-        ? $"{date} ({days} days left)"
-        : $"{date}（剩余 {days} 天）";
+    public string ExpiresOn(string date, int days) => Pick(
+        $"{date}（剩余 {days} 天）",
+        $"{date}（剩餘 {days} 天）",
+        $"{date} ({days} days left)");
 
-    public string ExpireUnknown() => IsEnglish ? "Lifetime / Unknown" : "长期有效 / 未知";
+    public string ExpireUnknown() => Pick("长期有效 / 未知", "長期有效 / 未知", "Lifetime / Unknown");
 
-    public string UsedAmount(string amount) => IsEnglish ? $"Used {amount}" : $"已用 {amount}";
+    public string UsedAmount(string amount) => Pick($"已用 {amount}", $"已用 {amount}", $"Used {amount}");
 
-    public string RemainingAmount(string amount) => IsEnglish ? $"{amount} left" : $"剩余 {amount}";
+    public string RemainingAmount(string amount) => Pick($"剩余 {amount}", $"剩餘 {amount}", $"{amount} left");
 
-    public string NoProfileSelected() => IsEnglish ? "No profile selected" : "未选择订阅";
+    public string NoProfileSelected() => Pick("未选择订阅", "未選擇訂閱", "No profile selected");
 
-    public string NotSelected() => IsEnglish ? "(none)" : "（未选择）";
+    public string NotSelected() => Pick("（未选择）", "（未選擇）", "(none)");
 
-    public string DeleteProfileConfirm(string name) => IsEnglish
-        ? $"Delete \"{name}\"? Its config file will be deleted too."
-        : $"确定删除「{name}」吗？该操作会同时删除其配置文件。";
+    public string DeleteProfileConfirm(string name) => Pick(
+        $"确定删除「{name}」吗？该操作会同时删除其配置文件。",
+        $"確定刪除「{name}」嗎？此操作將同時刪除其設定檔。",
+        $"Delete \"{name}\"? Its config file will be deleted too.");
 
-    public string ProfileSummary(string name, string nodes) => IsEnglish ? $"Profile: {name} ({nodes})" : $"订阅：{name}（{nodes}）";
+    public string ProfileSummary(string name, string nodes) => Pick(
+        $"订阅：{name}（{nodes}）",
+        $"訂閱：{name}（{nodes}）",
+        $"Profile: {name} ({nodes})");
 
-    public string ConfigSummary(string file) => IsEnglish ? $"Config: {file}" : $"配置：{file}";
+    public string ConfigSummary(string file) => Pick($"配置：{file}", $"設定：{file}", $"Config: {file}");
 
-    public string NodesCountText(int count) => IsEnglish ? $"{count} nodes" : $"{count} 个节点";
+    public string NodesCountText(int count) => Pick($"{count} 个节点", $"{count} 個節點", $"{count} nodes");
 
     /// <summary>订阅类型：在线订阅 / 本地配置。</summary>
     public string ProfileTypeText(bool isRemote) => isRemote
-        ? (IsEnglish ? "Remote" : "在线订阅")
-        : (IsEnglish ? "Local" : "本地配置");
+        ? Pick("在线订阅", "線上訂閱", "Remote")
+        : Pick("本地配置", "本機設定", "Local");
 
     /// <summary>定时更新间隔。</summary>
     public string ProfileIntervalText(int minutes) => minutes switch
@@ -485,7 +677,7 @@ public sealed class LocalizationService : ObservableObject
         360 => CommonHour6,
         720 => CommonHour12,
         1440 => CommonHour24,
-        _ => IsEnglish ? $"Every {minutes} min" : $"每 {minutes} 分钟",
+        _ => Pick($"每 {minutes} 分钟", $"每 {minutes} 分鐘", $"Every {minutes} min"),
     };
 
     /// <summary>订阅最后更新时间。</summary>
@@ -493,14 +685,14 @@ public sealed class LocalizationService : ObservableObject
     {
         if (last is not { } time)
         {
-            return IsEnglish ? "Never updated" : "尚未更新";
+            return Pick("尚未更新", "尚未更新", "Never updated");
         }
 
         var text = time.LocalDateTime.ToString(
             "yyyy-MM-dd HH:mm",
-            System.Globalization.CultureInfo.CurrentCulture);
+            CultureInfo.CurrentCulture);
 
-        return IsEnglish ? $"Updated {text}" : $"最后更新 {text}";
+        return Pick($"最后更新 {text}", $"最後更新 {text}", $"Updated {text}");
     }
 
     // ==================== 规则集状态 ====================
@@ -513,18 +705,18 @@ public sealed class LocalizationService : ObservableObject
         if (status.StartsWith(RuleSetStatus.FailedPrefix, StringComparison.Ordinal))
         {
             var reason = status[RuleSetStatus.FailedPrefix.Length..];
-            return IsEnglish ? $"Failed: {reason}" : $"失败：{reason}";
+            return Pick($"失败：{reason}", $"失敗：{reason}", $"Failed: {reason}");
         }
 
         return status switch
         {
-            RuleSetStatus.Ready => IsEnglish ? "Ready" : "就绪",
-            RuleSetStatus.Updating => IsEnglish ? "Updating..." : "更新中…",
-            RuleSetStatus.Updated => IsEnglish ? "Updated" : "已更新",
-            RuleSetStatus.Skipped => IsEnglish ? "Invalid, skipped" : "内容无效，已跳过",
-            RuleSetStatus.Missing => IsEnglish ? "File missing" : "文件缺失",
-            RuleSetStatus.Custom => IsEnglish ? "Custom file, skipped" : "自定义文件，跳过",
-            RuleSetStatus.PendingRestart => IsEnglish ? "Pending (restart core)" : "待更新（重启内核后生效）",
+            RuleSetStatus.Ready => Pick("就绪", "就緒", "Ready"),
+            RuleSetStatus.Updating => Pick("更新中…", "更新中…", "Updating..."),
+            RuleSetStatus.Updated => Pick("已更新", "已更新", "Updated"),
+            RuleSetStatus.Skipped => Pick("内容无效，已跳过", "內容無效，已略過", "Invalid, skipped"),
+            RuleSetStatus.Missing => Pick("文件缺失", "檔案遺失", "File missing"),
+            RuleSetStatus.Custom => Pick("自定义文件，跳过", "自訂檔案，略過", "Custom file, skipped"),
+            RuleSetStatus.PendingRestart => Pick("待更新（重启内核后生效）", "待更新（重啟核心後生效）", "Pending (restart core)"),
             _ => status,
         };
     }
@@ -533,34 +725,38 @@ public sealed class LocalizationService : ObservableObject
     public string RuleSetSummary(int count, DateTime? last, int pending)
     {
         var when = last is null
-            ? (IsEnglish ? "never" : "从未")
-            : last.Value.ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.CurrentCulture);
+            ? Pick("从未", "從未", "never")
+            : last.Value.ToString("yyyy-MM-dd HH:mm", CultureInfo.CurrentCulture);
 
-        var text = IsEnglish
-            ? $"{count} local rule-sets · Last update: {when}"
-            : $"共 {count} 个本地规则集 · 上次更新：{when}";
+        var text = Pick(
+            $"共 {count} 个本地规则集 · 上次更新：{when}",
+            $"共 {count} 個本機規則集 · 上次更新：{when}",
+            $"{count} local rule-sets · Last update: {when}");
 
         if (pending <= 0)
         {
             return text;
         }
 
-        return IsEnglish
-            ? $"{text} · {pending} pending core restart"
-            : $"{text} · {pending} 个待内核重启后生效";
+        return Pick(
+            $"{text} · {pending} 个待内核重启后生效",
+            $"{text} · {pending} 個待核心重啟後生效",
+            $"{text} · {pending} pending core restart");
     }
 
-    public string RuleSetPreparing() => IsEnglish ? "Preparing..." : "准备中…";
+    public string RuleSetPreparing() => Pick("准备中…", "準備中…", "Preparing...");
 
-    public string RuleSetUpdating(int done, int total) => IsEnglish
-        ? $"Updating {done}/{total}..."
-        : $"正在更新 {done}/{total}…";
+    public string RuleSetUpdating(int done, int total) => Pick(
+        $"正在更新 {done}/{total}…",
+        $"正在更新 {done}/{total}…",
+        $"Updating {done}/{total}...");
 
-    public string RuleSetDone(string detail) => IsEnglish ? $"Done: {detail}" : $"完成：{detail}";
+    public string RuleSetDone(string detail) => Pick($"完成：{detail}", $"完成：{detail}", $"Done: {detail}");
 
-    public string RuleSetFailed(string message) => IsEnglish
-        ? $"Update failed: {message}"
-        : $"更新失败：{message}";
+    public string RuleSetFailed(string message) => Pick(
+        $"更新失败：{message}",
+        $"更新失敗：{message}",
+        $"Update failed: {message}");
 
     /// <summary>一次批量更新的结果统计。</summary>
     public string RuleSetResult(int updated, int pending, int skipped, int failed)
@@ -572,7 +768,15 @@ public sealed class LocalizationService : ObservableObject
                 : $"{updated} updated";
             return $"{tail} ({skipped} skipped, {failed} failed)";
         }
-        else
+
+        if (IsTraditionalChinese)
+        {
+            var tail = pending > 0
+                ? $"已更新 {updated} 個，{pending} 個待核心重啟後生效"
+                : $"已更新 {updated} 個";
+            return $"{tail}（略過 {skipped}，失敗 {failed}）";
+        }
+
         {
             var tail = pending > 0
                 ? $"已更新 {updated} 个，{pending} 个待内核重启后生效"
@@ -585,7 +789,7 @@ public sealed class LocalizationService : ObservableObject
 
     /// <summary>延迟胶囊文字；ms &lt; 0 表示失败或超时。</summary>
     public string ConnLatencyText(long ms) => ms < 0
-        ? (IsEnglish ? "Failed" : "失败")
+        ? Pick("失败", "失敗", "Failed")
         : $"{ms} ms";
 
     public string ConnRegionText(string country, string isp)
@@ -604,25 +808,29 @@ public sealed class LocalizationService : ObservableObject
         ? T(nameof(KernelNotInstalled))
         : $"v{version}";
 
-    public string KernelNewVersionText(string version) => IsEnglish
-        ? $"New version v{version} available"
-        : $"发现新版本 v{version}";
+    public string KernelNewVersionText(string version) => Pick(
+        $"发现新版本 v{version}",
+        $"發現新版本 v{version}",
+        $"New version v{version} available");
 
-    public string KernelUpdatedText(string version) => IsEnglish
-        ? $"Core updated to v{version}"
-        : $"内核已更新至 v{version}";
+    public string KernelUpdatedText(string version) => Pick(
+        $"内核已更新至 v{version}",
+        $"核心已更新至 v{version}",
+        $"Core updated to v{version}");
 
     public string KernelStageText(string stage, int percent) => $"{stage} {percent}%";
 
     public string KernelAssetSizeText(long bytes) => $"{bytes / 1024.0 / 1024.0:0.0} MB";
 
-    public string KernelCheckFailedText(string message) => IsEnglish
-        ? $"Update check failed: {message}"
-        : $"检查更新失败：{message}";
+    public string KernelCheckFailedText(string message) => Pick(
+        $"检查更新失败：{message}",
+        $"檢查更新失敗：{message}",
+        $"Update check failed: {message}");
 
-    public string KernelUpdateFailedText(string message) => IsEnglish
-        ? $"Update failed: {message}"
-        : $"更新失败：{message}";
+    public string KernelUpdateFailedText(string message) => Pick(
+        $"更新失败：{message}",
+        $"更新失敗：{message}",
+        $"Update failed: {message}");
 
     // ==================== 文件选择器 / 导入 / Mixin ====================
 
@@ -630,12 +838,13 @@ public sealed class LocalizationService : ObservableObject
     public string PickerFilterLabel(string ext)
     {
         var tag = ext.TrimStart('.').ToUpperInvariant();
-        return IsEnglish ? $"{tag} files (*{ext})" : $"{tag} 文件 (*{ext})";
+        return Pick($"{tag} 文件 (*{ext})", $"{tag} 檔案 (*{ext})", $"{tag} files (*{ext})");
     }
 
-    public string PickerFailedMessage(string reason) => IsEnglish
-        ? $"Could not open the file dialog ({reason})."
-        : $"无法打开文件对话框（{reason}）。";
+    public string PickerFailedMessage(string reason) => Pick(
+        $"无法打开文件对话框（{reason}）。",
+        $"無法開啟檔案對話方塊（{reason}）。",
+        $"Could not open the file dialog ({reason}).");
 
     /// <summary>概览页大号状态标题：按「运行中 + 当前开启项」组合。</summary>
     public string StatusTitle(bool running, bool proxy, bool tun)
@@ -665,17 +874,20 @@ public sealed class LocalizationService : ObservableObject
 
     // ==================== 关于 / 客户端更新 ====================
 
-    public string AppNewVersionText(string version) => IsEnglish
-        ? $"New version {version} available"
-        : $"发现新版本 {version}";
+    public string AppNewVersionText(string version) => Pick(
+        $"发现新版本 {version}",
+        $"發現新版本 {version}",
+        $"New version {version} available");
 
-    public string AppCheckFailedText(string reason) => IsEnglish
-        ? $"Update check failed: {reason}"
-        : $"检查更新失败：{reason}";
+    public string AppCheckFailedText(string reason) => Pick(
+        $"检查更新失败：{reason}",
+        $"檢查更新失敗：{reason}",
+        $"Update check failed: {reason}");
 
-    public string AppUpdateAvailableLog(string version) => IsEnglish
-        ? $"[Notice] New client version {version} is available. See Settings > About."
-        : $"[提示] 发现客户端新版本 {version}，可在设置页「关于」中查看。";
+    public string AppUpdateAvailableLog(string version) => Pick(
+        $"[提示] 发现客户端新版本 {version}，可在设置页「关于」中查看。",
+        $"[提示] 發現用戶端新版本 {version}，可在設定頁「關於」中檢視。",
+        $"[Notice] New client version {version} is available. See Settings > About.");
 
     // ==================== 强类型词条 ====================
 
@@ -1123,8 +1335,14 @@ public sealed class LocalizationService : ObservableObject
     /// <summary>切换后立即生效，无需重启</summary>
     public string SetLanguageHint => T(nameof(SetLanguageHint));
 
+    /// <summary>跟随系统</summary>
+    public string SetLanguageSystem => T(nameof(SetLanguageSystem));
+
     /// <summary>简体中文</summary>
     public string SetLanguageChinese => T(nameof(SetLanguageChinese));
+
+    /// <summary>繁體中文</summary>
+    public string SetLanguageTraditionalChinese => T(nameof(SetLanguageTraditionalChinese));
 
     /// <summary>English</summary>
     public string SetLanguageEnglish => T(nameof(SetLanguageEnglish));

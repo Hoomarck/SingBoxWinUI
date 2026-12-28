@@ -12,7 +12,6 @@
     <Grid Padding="24,8,24,24">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
@@ -83,105 +82,99 @@
                     PlaceholderText="{x:Bind Loc.ProfilesNewUrl, Mode=OneWay}"
                     AutomationProperties.Name="{x:Bind Loc.ProfilesNewUrlA11y, Mode=OneWay}"
                     Text="{x:Bind ViewModel.NewUrl, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-
-                <InfoBar
-                    IsOpen="{x:Bind ViewModel.HasStatus, Mode=OneWay}"
-                    IsClosable="False"
-                    Severity="Informational"
-                    Message="{x:Bind ViewModel.StatusMessage, Mode=OneWay}" />
             </StackPanel>
         </Border>
 
-        <!-- 全局拓展配置（Mixin） -->
-        <Border
-            Grid.Row="1"
-            Margin="0,12,0,0"
-            Padding="20,16"
-            CornerRadius="8"
-            BorderThickness="1"
-            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-            Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
-            <StackPanel Spacing="12">
-                <TextBlock Text="{x:Bind Loc.ProfilesMixinTitle, Mode=OneWay}" Style="{StaticResource BodyStrongTextBlockStyle}" />
-
-                <Grid ColumnSpacing="12">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="*" />
-                    </Grid.ColumnDefinitions>
-
-                    <!-- 前置 -->
-                    <Border
-                        Grid.Column="0"
-                        Padding="14,12"
-                        CornerRadius="6"
-                        Background="{ThemeResource SubtleFillColorSecondaryBrush}">
-                        <StackPanel Spacing="8">
-                            <Grid>
-                                <TextBlock
-                                    Text="{x:Bind Loc.ProfilesPreMixin, Mode=OneWay}"
-                                    VerticalAlignment="Center" />
-                                <ToggleSwitch
-                                    HorizontalAlignment="Right"
-                                    MinWidth="0"
-                                    OnContent=""
-                                    OffContent=""
-                                    AutomationProperties.Name="{x:Bind Loc.ProfilesEnablePreA11y, Mode=OneWay}"
-                                    IsOn="{x:Bind ViewModel.EnablePreMixin, Mode=TwoWay}" />
-                            </Grid>
-                            <TextBlock
-                                Text="{x:Bind Loc.ProfilesPreMixinHint, Mode=OneWay}"
-                                Style="{StaticResource CaptionTextBlockStyle}"
-                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                TextWrapping="Wrap" />
-                            <Button
-                                Content="{x:Bind Loc.ProfilesEditPreJson, Mode=OneWay}"
-                                HorizontalAlignment="Left"
-                                Click="OnEditPreMixinClick" />
-                        </StackPanel>
-                    </Border>
-
-                    <!-- 后置 -->
-                    <Border
-                        Grid.Column="1"
-                        Padding="14,12"
-                        CornerRadius="6"
-                        Background="{ThemeResource SubtleFillColorSecondaryBrush}">
-                        <StackPanel Spacing="8">
-                            <Grid>
-                                <TextBlock
-                                    Text="{x:Bind Loc.ProfilesPostMixin, Mode=OneWay}"
-                                    VerticalAlignment="Center" />
-                                <ToggleSwitch
-                                    HorizontalAlignment="Right"
-                                    MinWidth="0"
-                                    OnContent=""
-                                    OffContent=""
-                                    AutomationProperties.Name="{x:Bind Loc.ProfilesEnablePostA11y, Mode=OneWay}"
-                                    IsOn="{x:Bind ViewModel.EnablePostMixin, Mode=TwoWay}" />
-                            </Grid>
-                            <TextBlock
-                                Text="{x:Bind Loc.ProfilesPostMixinHint, Mode=OneWay}"
-                                Style="{StaticResource CaptionTextBlockStyle}"
-                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                TextWrapping="Wrap" />
-                            <Button
-                                Content="{x:Bind Loc.ProfilesEditPostJson, Mode=OneWay}"
-                                HorizontalAlignment="Left"
-                                Click="OnEditPostMixinClick" />
-                        </StackPanel>
-                    </Border>
-                </Grid>
-            </StackPanel>
-        </Border>
-
-        <!-- 订阅卡片列表 -->
+        <!-- 可滚动内容区：全局拓展配置（Mixin）与订阅卡片列表一同滚动 -->
         <ScrollViewer
-            Grid.Row="2"
+            Grid.Row="1"
             Margin="0,12,0,0"
             VerticalScrollBarVisibility="Auto"
             HorizontalScrollBarVisibility="Disabled">
-            <ItemsControl ItemsSource="{x:Bind ViewModel.Profiles, Mode=OneWay}">
+            <StackPanel Spacing="12">
+                <!-- 全局拓展配置（Mixin） -->
+                <Border
+                    Padding="20,16"
+                    CornerRadius="8"
+                    BorderThickness="1"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                    <StackPanel Spacing="12">
+                        <TextBlock Text="{x:Bind Loc.ProfilesMixinTitle, Mode=OneWay}" Style="{StaticResource BodyStrongTextBlockStyle}" />
+
+                        <Grid ColumnSpacing="12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+
+                            <!-- 前置 -->
+                            <Border
+                                Grid.Column="0"
+                                Padding="14,12"
+                                CornerRadius="6"
+                                Background="{ThemeResource SubtleFillColorSecondaryBrush}">
+                                <StackPanel Spacing="8">
+                                    <Grid>
+                                        <TextBlock
+                                            Text="{x:Bind Loc.ProfilesPreMixin, Mode=OneWay}"
+                                            VerticalAlignment="Center" />
+                                        <ToggleSwitch
+                                            HorizontalAlignment="Right"
+                                            MinWidth="0"
+                                            OnContent=""
+                                            OffContent=""
+                                            AutomationProperties.Name="{x:Bind Loc.ProfilesEnablePreA11y, Mode=OneWay}"
+                                            IsOn="{x:Bind ViewModel.EnablePreMixin, Mode=TwoWay}" />
+                                    </Grid>
+                                    <TextBlock
+                                        Text="{x:Bind Loc.ProfilesPreMixinHint, Mode=OneWay}"
+                                        Style="{StaticResource CaptionTextBlockStyle}"
+                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                        TextWrapping="Wrap" />
+                                    <Button
+                                        Content="{x:Bind Loc.ProfilesEditPreJson, Mode=OneWay}"
+                                        HorizontalAlignment="Left"
+                                        Click="OnEditPreMixinClick" />
+                                </StackPanel>
+                            </Border>
+
+                            <!-- 后置 -->
+                            <Border
+                                Grid.Column="1"
+                                Padding="14,12"
+                                CornerRadius="6"
+                                Background="{ThemeResource SubtleFillColorSecondaryBrush}">
+                                <StackPanel Spacing="8">
+                                    <Grid>
+                                        <TextBlock
+                                            Text="{x:Bind Loc.ProfilesPostMixin, Mode=OneWay}"
+                                            VerticalAlignment="Center" />
+                                        <ToggleSwitch
+                                            HorizontalAlignment="Right"
+                                            MinWidth="0"
+                                            OnContent=""
+                                            OffContent=""
+                                            AutomationProperties.Name="{x:Bind Loc.ProfilesEnablePostA11y, Mode=OneWay}"
+                                            IsOn="{x:Bind ViewModel.EnablePostMixin, Mode=TwoWay}" />
+                                    </Grid>
+                                    <TextBlock
+                                        Text="{x:Bind Loc.ProfilesPostMixinHint, Mode=OneWay}"
+                                        Style="{StaticResource CaptionTextBlockStyle}"
+                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                        TextWrapping="Wrap" />
+                                    <Button
+                                        Content="{x:Bind Loc.ProfilesEditPostJson, Mode=OneWay}"
+                                        HorizontalAlignment="Left"
+                                        Click="OnEditPostMixinClick" />
+                                </StackPanel>
+                            </Border>
+                        </Grid>
+                    </StackPanel>
+                </Border>
+
+                <!-- 订阅卡片列表 -->
+                <ItemsControl ItemsSource="{x:Bind ViewModel.Profiles, Mode=OneWay}">
                 <ItemsControl.ItemTemplate>
                     <DataTemplate x:DataType="models:ProfileItem">
                         <Grid Margin="0,0,0,8">
@@ -259,6 +252,7 @@
                     </DataTemplate>
                 </ItemsControl.ItemTemplate>
             </ItemsControl>
+            </StackPanel>
         </ScrollViewer>
     </Grid>
 </Page>

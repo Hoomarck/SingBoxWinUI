@@ -10,7 +10,6 @@ namespace SingBoxWinUI.Services;
 /// <summary>TUN 入站的详细参数（来自设置页）。</summary>
 public sealed record TunSettings(
     string InterfaceName,
-    string Stack,
     int Mtu,
     bool AutoRoute,
     bool StrictRoute);
@@ -879,6 +878,7 @@ public static class RuntimeConfigBuilder
         MigrateLegacyDnsServers(root, coreDirectory, notes);
         MigrateOutboundDnsRules(root, coreDirectory, notes);
         StripLegacyInboundFields(root, coreDirectory, notes);
+        MigrateLegacy114Fields(root, coreDirectory, notes);
 
         // 1.12 起才有 route.default_domain_resolver / outbound.domain_resolver，
         // 1.14 起缺了它们内核会拒绝启动，所以按版本号决定要不要补
@@ -1210,6 +1210,52 @@ public static class RuntimeConfigBuilder
         notes.Add($"已把 {moved} 条 DNS 规则的 outbound 条件迁移为 domain_resolver");
     }
 
+    /// <summary>
+    /// sing-box 1.14+ 废弃字段自动迁移：
+    /// 1) 移除 dns.independent_cache；
+    /// 2) 移除 experimental.cache_file.store_rdrc（若原值为 true 且未显式配置 store_dns，自动迁移为 store_dns: true）。
+    /// </summary>
+    private static void MigrateLegacy114Fields(JsonObject root, string coreDirectory, List<string> notes)
+    {
+        var hasIndependentCache = root["dns"] is JsonObject dnsCheck && dnsCheck.ContainsKey("independent_cache");
+        var hasStoreRdrc = root["experimental"] is JsonObject expCheck
+                           && expCheck["cache_file"] is JsonObject cacheCheck
+                           && cacheCheck.ContainsKey("store_rdrc");
+
+        if (!hasIndependentCache && !hasStoreRdrc)
+        {
+            return;
+        }
+
+        if (!KernelAtLeast(coreDirectory, 1, 14, "outbound-dns-rule", OutboundDnsRuleProbeConfig))
+        {
+            return;
+        }
+
+        if (root["dns"] is JsonObject dns && dns.Remove("independent_cache"))
+        {
+            notes.Add("已移除废弃字段 dns.independent_cache（sing-box 1.14+）");
+        }
+
+        if (root["experimental"] is JsonObject experimental
+            && experimental["cache_file"] is JsonObject cacheFile
+            && cacheFile.ContainsKey("store_rdrc"))
+        {
+            var hadRdrc = TryGetBool(cacheFile["store_rdrc"]);
+            cacheFile.Remove("store_rdrc");
+
+            if (hadRdrc && cacheFile["store_dns"] is null)
+            {
+                cacheFile["store_dns"] = true;
+                notes.Add("已将废弃字段 cache_file.store_rdrc 迁移为 store_dns（sing-box 1.14+）");
+            }
+            else
+            {
+                notes.Add("已移除废弃字段 cache_file.store_rdrc（sing-box 1.14+）");
+            }
+        }
+    }
+
     /// <summary>入站上的 sniff / domain_strategy 等字段 1.13 起被移除。</summary>
     private static void StripLegacyInboundFields(JsonObject root, string coreDirectory, List<string> notes)
     {
@@ -1472,7 +1518,8 @@ public static class RuntimeConfigBuilder
             ["mtu"] = tun.Mtu <= 0 ? 9000 : tun.Mtu,
             ["auto_route"] = tun.AutoRoute,
             ["strict_route"] = tun.StrictRoute,
-            ["stack"] = string.IsNullOrWhiteSpace(tun.Stack) ? "system" : tun.Stack,
+            // 不再输出 stack 字段：1.14 省略时走默认栈，1.15+ 自动启用低内存高性能的 sing-tun 自有协议栈，
+            // 且提前免疫 1.17.0 移除 stack 后的启动报错。
         };
 
         // 空名字交给 sing-box 自己取默认名，不要写空串

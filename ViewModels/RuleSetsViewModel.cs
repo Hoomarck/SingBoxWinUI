@@ -172,6 +172,11 @@ public partial class RuleSetsViewModel : ObservableObject
 
             finished = true;
             ProgressText = LocalizationService.Instance.RuleSetDone(result.Describe());
+            App.Notifications?.Show(
+                ProgressText,
+                result.Failed == 0
+                    ? Microsoft.UI.Xaml.Controls.InfoBarSeverity.Success
+                    : Microsoft.UI.Xaml.Controls.InfoBarSeverity.Warning);
 
             _main.AppendLog($"[规则集] 手动更新完成：{result.Describe()}");
 
@@ -191,6 +196,7 @@ public partial class RuleSetsViewModel : ObservableObject
         {
             finished = true;
             ProgressText = LocalizationService.Instance.RuleSetFailed(ex.Message);
+            App.Notifications?.Show(ProgressText, Microsoft.UI.Xaml.Controls.InfoBarSeverity.Error);
             _main.AppendLog($"[提示] 规则集更新失败：{ex.Message}");
         }
         finally

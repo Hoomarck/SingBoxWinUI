@@ -21,6 +21,9 @@ public sealed partial class MainWindow : Window
     /// <summary>侧栏底部状态块的数据源。</summary>
     public MainViewModel ViewModel => App.Main;
 
+    /// <summary>全局 Fluent 轻提示数据源。</summary>
+    public NotificationService Notifications => App.Notifications;
+
     /// <summary>托盘菜单“彻底退出”置位，之后关闭窗口不再拦截。</summary>
     private bool _isExplicitExit;
 
@@ -47,6 +50,12 @@ public sealed partial class MainWindow : Window
         // 自定义标题栏 + 运行时切主题时，系统按钮颜色不会自动跟随，需要手动指定
         RootGrid.ActualThemeChanged += OnRootThemeChanged;
         UpdateTitleBarColors();
+
+        // 为全局悬浮通知条启用 Fluent Design 2 景深投影（投影到下方页面内容层）
+        var notificationShadow = new Microsoft.UI.Xaml.Media.ThemeShadow();
+        notificationShadow.Receivers.Add(ContentFrame);
+        GlobalNotificationBar.Shadow = notificationShadow;
+        GlobalNotificationBar.Translation = new System.Numerics.Vector3(0, 0, 32);
 
         ResizeToLogicalSize(1180, 820);
 
@@ -211,14 +220,15 @@ public sealed partial class MainWindow : Window
 
         _suspendedPageType = ContentFrame.CurrentSourcePageType ?? _suspendedPageType ?? typeof(HomePage);
 
-        // 先停分配源并清空大集合，再卸载页面与背景材质，最后由服务做压缩 GC 与工作集修剪
+        // 先停分配源并清空大集合，再卸载页面缓存，最后由服务做压缩 GC 与工作集修剪。
+        // 刻意保留 MicaBackdrop 不置 null：WinUI 3 窗口在 AppWindow.Hide() + 卸载
+        // SystemBackdrop 的状态下遇到外接显示器热拔除（DISPLAY surprise removal），
+        // 容易触发 DirectComposition 底层静默退出。
+        App.Notifications.Dismiss();
         App.Main.EnterLightweightMode();
         App.Connections.EnterLightweightMode();
         App.Proxies.EnterLightweightMode();
         ReleasePageCaches();
-
-        // 卸载 MicaBackdrop 释放 DirectComposition / D3D11 合成表面；唤醒时挂回
-        SystemBackdrop = null;
     }
 
     private void OnLightweightExited(object? sender, EventArgs e)
@@ -359,9 +369,19 @@ public sealed partial class MainWindow : Window
         App.Profiles.Stop();
 
         _lightweight.Shutdown();
+        App.Notifications.Dismiss();
         _tray.Dispose();
         App.Main.Shutdown();
     }
+
+    private void OnGlobalNotificationClosed(InfoBar sender, object args) =>
+        App.Notifications.Dismiss();
+
+    private void OnGlobalNotificationPointerEntered(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e) =>
+        App.Notifications.PauseAutoDismiss();
+
+    private void OnGlobalNotificationPointerExited(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e) =>
+        App.Notifications.ResumeAutoDismiss();
 
     private void OnRootThemeChanged(FrameworkElement sender, object args)
     {

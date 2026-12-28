@@ -15,31 +15,12 @@
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
-        <!-- 固定标题块：不随页面滚动，所有设置页状态提示均在标题行右侧常驻展示 -->
-        <Grid
+        <!-- 固定标题块：不随页面滚动；所有状态提示统一走全局悬浮轻提示 -->
+        <TextBlock
             Grid.Row="0"
-            ColumnSpacing="16"
-            Margin="0,0,0,12">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="*" />
-            </Grid.ColumnDefinitions>
-
-            <TextBlock
-                Grid.Column="0"
-                Text="{x:Bind Loc.NavSettings, Mode=OneWay}"
-                VerticalAlignment="Center"
-                Style="{StaticResource SubtitleTextBlockStyle}" />
-
-            <InfoBar
-                Grid.Column="1"
-                VerticalAlignment="Center"
-                IsOpen="{x:Bind ViewModel.HasStatus, Mode=OneWay}"
-                IsClosable="True"
-                CloseButtonClick="OnStatusInfoBarClosed"
-                Severity="Informational"
-                Message="{x:Bind ViewModel.StatusMessage, Mode=OneWay}" />
-        </Grid>
+            Text="{x:Bind Loc.NavSettings, Mode=OneWay}"
+            Margin="0,0,0,12"
+            Style="{StaticResource SubtitleTextBlockStyle}" />
 
         <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
             <StackPanel Spacing="12">
@@ -515,33 +496,6 @@
                                 VerticalAlignment="Center"
                                 AutomationProperties.Name="{x:Bind Loc.SetTunInterfaceA11y, Mode=OneWay}"
                                 Text="{x:Bind ViewModel.TunInterfaceName, Mode=TwoWay, UpdateSourceTrigger=LostFocus}" />
-                        </Grid>
-
-                        <Grid ColumnSpacing="16">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <StackPanel Spacing="2" HorizontalAlignment="Left">
-                                <TextBlock Text="{x:Bind Loc.SetTunStack, Mode=OneWay}" />
-                                <TextBlock
-                                    Text="{x:Bind Loc.SetTunStackHint, Mode=OneWay}"
-                                    Style="{StaticResource CaptionTextBlockStyle}"
-                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                    TextWrapping="Wrap"
-                                    MaxWidth="480"
-                                    HorizontalAlignment="Left" />
-                            </StackPanel>
-                            <ComboBox
-                                Grid.Column="1"
-                                MinWidth="140"
-                                VerticalAlignment="Center"
-                                AutomationProperties.Name="{x:Bind Loc.SetTunStackA11y, Mode=OneWay}"
-                                SelectedIndex="{x:Bind ViewModel.TunStackIndex, Mode=TwoWay}">
-                                <ComboBoxItem Content="system" />
-                                <ComboBoxItem Content="gvisor" />
-                                <ComboBoxItem Content="mixed" />
-                            </ComboBox>
                         </Grid>
 
                         <Grid ColumnSpacing="16">
